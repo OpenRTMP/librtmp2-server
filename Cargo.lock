@@ -1492,9 +1492,9 @@ dependencies = [
 
 [[package]]
 name = "openraft-legacy"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9473613d832eaa7226f2ef097a710b5863c5f6e45d5ae7e9f70870ea89662139"
+checksum = "8c8aa2f3ee03f09906d98e0b3815352d5498e199a3fbea7c030f0a09e870543b"
 dependencies = [
  "anyerror",
  "derive_more",
