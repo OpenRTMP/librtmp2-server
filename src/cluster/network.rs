@@ -11,10 +11,10 @@ use parking_lot::Mutex;
 use openraft::BasicNode;
 use openraft::error::{NetworkError, RPCError, RemoteError, Unreachable};
 use openraft::network::{RPCOption, RaftNetworkFactory};
-use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse, VoteRequest, VoteResponse};
+use openraft::raft::{AppendEntriesRequest, VoteRequest, VoteResponse};
 use openraft_legacy::network_v1::{
-    Adapter, ChunkedSnapshotReceiver, InstallSnapshotError, InstallSnapshotRequest,
-    InstallSnapshotResponse, RaftNetwork,
+    Adapter, AppendEntriesResponse, ChunkedSnapshotReceiver, InstallSnapshotError,
+    InstallSnapshotRequest, InstallSnapshotResponse, RaftNetwork,
 };
 use parking_lot::RwLock;
 use rustls::{ClientConfig, ServerConfig};
