@@ -2,5 +2,21 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Keep OpenRaft crates in sync to avoid incompatible patch-level APIs",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "openraft",
+        "openraft-legacy",
+        "openraft-macros",
+        "openraft-rt",
+        "openraft-rt-tokio"
+      ],
+      "groupName": "OpenRaft crates"
+    }
   ]
 }
