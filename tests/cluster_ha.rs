@@ -410,6 +410,9 @@ async fn client_write_command_roundtrip() {
     };
     n1.create_stream(&stream).unwrap();
     n1.set_stream_enabled("en", false).unwrap();
+    // The delete fallback's preserve variant is a second raft write.
+    n1.set_stream_enabled_preserving_pending_delete("en", false)
+        .unwrap();
     let lookup = n1.db().stream_get("en");
     match lookup {
         librtmp2_server::db::DbLookup::Ok(s) => assert!(!s.enabled),
