@@ -1203,6 +1203,18 @@ impl Db {
         .unwrap_or(false)
     }
 
+    /// Disable a stream without touching `pending_delete`, so the marker a
+    /// restart needs to finish a half-done delete survives the fallback.
+    pub fn stream_set_enabled_preserving_pending_delete(&self, id: &str, enabled: bool) -> bool {
+        let conn = self.conn.lock();
+        conn.execute(
+            "UPDATE streams SET enabled=? WHERE id=?",
+            params![enabled, id],
+        )
+        .map(|rows| rows > 0)
+        .unwrap_or(false)
+    }
+
     /// Stream ids left mid-delete (`pending_delete=1`) by a prior process
     /// that crashed or was redeployed before finishing an async delete — see
     /// `handle_stream_delete`'s `202` path in `http.rs`. Distinct from
@@ -3725,6 +3737,26 @@ mod tests {
         assert_eq!(
             db.stream_disable_expecting("gone", Some(1), None),
             Some(StreamDisableOutcome::Missing)
+        );
+    }
+
+    #[test]
+    fn stream_set_enabled_preserving_pending_delete_keeps_the_marker() {
+        let db = Db::open(":memory:").unwrap();
+        db.stream_add(&sample_stream("preserve", "pub_pre", "pl_pre", "st_pre"))
+            .unwrap();
+        assert_eq!(db.stream_disable("preserve"), Some(true));
+
+        assert!(db.stream_set_enabled_preserving_pending_delete("preserve", false));
+
+        let DbLookup::Ok(stream) = db.stream_get("preserve") else {
+            panic!("stream should remain");
+        };
+        assert!(!stream.enabled, "the fallback still disables the row");
+        assert_eq!(
+            db.stream_pending_delete("preserve"),
+            Some(true),
+            "a restart must still be able to finish the accepted delete"
         );
     }
 

@@ -297,8 +297,18 @@ impl SqliteStateMachine {
                     None => ClusterResponse::Error("db".into()),
                 }
             }
-            ClusterCommand::SetStreamEnabled { id, enabled } => {
-                if self.db.stream_set_enabled(id, *enabled) {
+            ClusterCommand::SetStreamEnabled {
+                id,
+                enabled,
+                preserve_pending_delete,
+            } => {
+                let updated = if *preserve_pending_delete {
+                    self.db
+                        .stream_set_enabled_preserving_pending_delete(id, *enabled)
+                } else {
+                    self.db.stream_set_enabled(id, *enabled)
+                };
+                if updated {
                     ClusterResponse::Ok
                 } else {
                     // Missing stream is idempotent (e.g. delete-rollback after
@@ -1453,7 +1463,8 @@ mod tests {
                 3,
                 ClusterCommand::SetStreamEnabled {
                     id: "s1".into(),
-                    enabled: false
+                    enabled: false,
+                    preserve_pending_delete: false,
                 }
             )
             .await
@@ -1466,7 +1477,8 @@ mod tests {
                 4,
                 ClusterCommand::SetStreamEnabled {
                     id: "missing".into(),
-                    enabled: true
+                    enabled: true,
+                    preserve_pending_delete: false,
                 }
             )
             .await
@@ -2169,6 +2181,7 @@ mod tests {
             ClusterCommand::SetStreamEnabled {
                 id: "e1".into(),
                 enabled: false,
+                preserve_pending_delete: false,
             },
             ClusterCommand::DeleteViewer {
                 stream_id: "e1".into(),
