@@ -48,6 +48,12 @@ jobs:
         run: |
           # Match Tests workflow: lib tests plus integration test binaries.
           # cargo-llvm-cov 0.7+ merges profiles via --no-report, not --append.
+          #
+          # Start from an empty profile: the restored target/ cache can carry
+          # *.profraw from another commit (cancelled or force-pushed runs), and
+          # merging those shifts the line mapping so the report marks reached
+          # lines as uncovered.
+          cargo llvm-cov clean --workspace
           cargo llvm-cov --features test-support,cluster --no-report -- --test-threads=1
           cargo llvm-cov --features test-support,cluster --no-report --test rtmp_http_e2e -- --test-threads=1
           cargo llvm-cov --features test-support,cluster --no-report --test cluster_ha -- --test-threads=1
