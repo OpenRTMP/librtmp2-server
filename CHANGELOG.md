@@ -13,6 +13,27 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.8.2] — 2026-12-01
+
+### Changed
+- Dependency bump: `librtmp2` 0.17.3 -> 0.17.4. That release fixes receive-path
+  behaviour the server relies on: an aggregate is charged once against the
+  per-recv message budget and an unprocessed tail is kept instead of failing
+  the connection, and the staging cap follows a raised `max_msg_length`. No
+  public signature change, so no server code changes.
+
+### Fixed
+- A DELETE that fails before the durable begin no longer disconnects live
+  publishers/players; the stream is enrolled in the RTMP drain only after the
+  begin commits or its outcome is ambiguous.
+- An ambiguous `FinalizeDeleteStream` is no longer reported as a definite 500
+  and no longer rolls back a row that may already be gone; the synchronous
+  path answers 202 and reconciles in the background.
+- The terminal delete fallback retries the identity-fenced begin; only if that
+  fails does it disable the row, and that last write now leaves
+  `pending_delete` untouched so a restart can still finish the accepted delete.
+  A replacement stream is never marked pending.
+
 ## [0.8.1] — 2026-11-23
 
 ### Changed
@@ -1418,7 +1439,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.6.9...v0.7.0

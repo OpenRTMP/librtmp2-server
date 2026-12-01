@@ -56,6 +56,10 @@ pub enum ClusterCommand {
     SetStreamEnabled {
         id: String,
         enabled: bool,
+        /// Leave `pending_delete` untouched. Used by the delete fallback, which
+        /// must not clear the marker that lets a restart finish the delete.
+        #[serde(default)]
+        preserve_pending_delete: bool,
     },
     CreateViewer {
         viewer: StreamViewer,

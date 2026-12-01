@@ -870,7 +870,8 @@ impl ClusterManager {
     }
 
     pub fn finalize_delete_stream(&self, id: &str) -> Result<(), CoordError> {
-        self.block_on_write(ClusterCommand::FinalizeDeleteStream { id: id.to_string() })?
+        self.block_on_write_outcome(ClusterCommand::FinalizeDeleteStream { id: id.to_string() })
+            .map_err(WriteFailure::into_ambiguous_coord_error)?
             .into_coord_result()
     }
 
@@ -878,6 +879,21 @@ impl ClusterManager {
         self.block_on_write(ClusterCommand::SetStreamEnabled {
             id: id.to_string(),
             enabled,
+            preserve_pending_delete: false,
+        })?
+        .into_coord_result()
+    }
+
+    /// Disable (or enable) a stream without clearing `pending_delete`.
+    pub fn set_stream_enabled_preserving_pending_delete(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), CoordError> {
+        self.block_on_write(ClusterCommand::SetStreamEnabled {
+            id: id.to_string(),
+            enabled,
+            preserve_pending_delete: true,
         })?
         .into_coord_result()
     }

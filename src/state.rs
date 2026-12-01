@@ -176,6 +176,31 @@ impl StateCoordinator {
         }
     }
 
+    /// Disable without clearing `pending_delete`, so the marker a restart needs
+    /// to finish a half-done delete survives the delete fallback.
+    pub fn set_stream_enabled_preserving_pending_delete(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), CoordError> {
+        match self {
+            StateCoordinator::Standalone(db) => {
+                if db.stream_set_enabled_preserving_pending_delete(id, enabled) {
+                    Ok(())
+                } else {
+                    match db.stream_get(id) {
+                        crate::db::DbLookup::Missing => Err(CoordError::NotFound),
+                        _ => Err(CoordError::Db),
+                    }
+                }
+            }
+            #[cfg(feature = "cluster")]
+            StateCoordinator::Cluster(mgr) => {
+                mgr.set_stream_enabled_preserving_pending_delete(id, enabled)
+            }
+        }
+    }
+
     pub fn create_viewer(&self, viewer: &StreamViewer) -> Result<(), CoordError> {
         match self {
             StateCoordinator::Standalone(db) => match db.viewer_add(viewer) {

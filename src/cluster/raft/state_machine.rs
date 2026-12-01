@@ -297,8 +297,18 @@ impl SqliteStateMachine {
                     None => ClusterResponse::Error("db".into()),
                 }
             }
-            ClusterCommand::SetStreamEnabled { id, enabled } => {
-                if self.db.stream_set_enabled(id, *enabled) {
+            ClusterCommand::SetStreamEnabled {
+                id,
+                enabled,
+                preserve_pending_delete,
+            } => {
+                let updated = if *preserve_pending_delete {
+                    self.db
+                        .stream_set_enabled_preserving_pending_delete(id, *enabled)
+                } else {
+                    self.db.stream_set_enabled(id, *enabled)
+                };
+                if updated {
                     ClusterResponse::Ok
                 } else {
                     // Missing stream is idempotent (e.g. delete-rollback after
@@ -1432,6 +1442,49 @@ mod tests {
         assert!(SqliteStateMachine::load_last_membership(&db).is_err());
     }
 
+    /// `SetStreamEnabled` with the delete fallback's preserve choice.
+    fn set_enabled(id: &str, enabled: bool, preserve: bool) -> ClusterCommand {
+        ClusterCommand::SetStreamEnabled {
+            id: id.into(),
+            enabled,
+            preserve_pending_delete: preserve,
+        }
+    }
+
+    /// Apply one command and unwrap its response, for one-line assertions.
+    async fn respond(
+        sm: &mut SqliteStateMachine,
+        index: u64,
+        cmd: ClusterCommand,
+    ) -> ClusterResponse {
+        apply_one(sm, index, cmd).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn set_stream_enabled_preserves_pending_delete_on_request() {
+        let (mut sm, _rx) = sm_with_effects();
+        let created = create(&stream("k"));
+        assert_eq!(respond(&mut sm, 1, created).await, ClusterResponse::Ok);
+        let begun = ClusterCommand::BeginDeleteStream {
+            id: "k".into(),
+            expected_created_at: None,
+            expected_delete_token: None,
+        };
+        assert_eq!(respond(&mut sm, 2, begun).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(true));
+
+        // The delete fallback disables the row but keeps the marker a restart
+        // needs to finish the accepted delete.
+        let keep = set_enabled("k", false, true);
+        assert_eq!(respond(&mut sm, 3, keep).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(true));
+
+        // Every other caller still clears it.
+        let clear = set_enabled("k", false, false);
+        assert_eq!(respond(&mut sm, 4, clear).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(false));
+    }
+
     #[tokio::test]
     async fn stream_lifecycle_commands_and_effects() {
         let (mut sm, rx) = sm_with_effects();
@@ -1453,7 +1506,8 @@ mod tests {
                 3,
                 ClusterCommand::SetStreamEnabled {
                     id: "s1".into(),
-                    enabled: false
+                    enabled: false,
+                    preserve_pending_delete: false,
                 }
             )
             .await
@@ -1466,7 +1520,8 @@ mod tests {
                 4,
                 ClusterCommand::SetStreamEnabled {
                     id: "missing".into(),
-                    enabled: true
+                    enabled: true,
+                    preserve_pending_delete: false,
                 }
             )
             .await
@@ -2169,6 +2224,7 @@ mod tests {
             ClusterCommand::SetStreamEnabled {
                 id: "e1".into(),
                 enabled: false,
+                preserve_pending_delete: false,
             },
             ClusterCommand::DeleteViewer {
                 stream_id: "e1".into(),
