@@ -15,6 +15,13 @@ begin at `1.0.0`.
 
 ## [0.8.2] — 2026-12-01
 
+### Changed
+- Dependency bump: `librtmp2` 0.17.3 -> 0.17.4. That release fixes receive-path
+  behaviour the server relies on: an aggregate is charged once against the
+  per-recv message budget and an unprocessed tail is kept instead of failing
+  the connection, and the staging cap follows a raised `max_msg_length`. No
+  public signature change, so no server code changes.
+
 ### Fixed
 - A DELETE that fails before the durable begin no longer disconnects live
   publishers/players; the stream is enrolled in the RTMP drain only after the
