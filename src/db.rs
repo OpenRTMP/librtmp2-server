@@ -3753,11 +3753,8 @@ mod tests {
             panic!("stream should remain");
         };
         assert!(!stream.enabled, "the fallback still disables the row");
-        assert_eq!(
-            db.stream_pending_delete("preserve"),
-            Some(true),
-            "a restart must still be able to finish the accepted delete"
-        );
+        // A restart must still be able to finish the accepted delete.
+        assert_eq!(db.stream_pending_delete("preserve"), Some(true));
     }
 
     #[test]

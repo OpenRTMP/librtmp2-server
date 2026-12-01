@@ -4960,26 +4960,16 @@ mod tests {
             "UPDATE streams SET pending_delete=1 WHERE id='preserve'",
         );
 
-        state
-            .coordinator
+        let coord = &state.coordinator;
+        coord
             .set_stream_enabled_preserving_pending_delete("preserve", false)
             .unwrap();
-
-        assert!(matches!(
-            state.db.stream_get("preserve"),
-            DbLookup::Ok(stream) if !stream.enabled
-        ));
-        assert_eq!(
-            state.db.stream_pending_delete("preserve"),
-            Some(true),
-            "the fallback must not clear the marker startup recovery keys on"
-        );
+        assert!(matches!(state.db.stream_get("preserve"), DbLookup::Ok(s) if !s.enabled));
+        // The marker startup recovery keys on must survive the fallback.
+        assert_eq!(state.db.stream_pending_delete("preserve"), Some(true));
 
         // The plain write keeps clearing it for every other caller.
-        state
-            .coordinator
-            .set_stream_enabled("preserve", false)
-            .unwrap();
+        coord.set_stream_enabled("preserve", false).unwrap();
         assert_eq!(state.db.stream_pending_delete("preserve"), Some(false));
     }
 

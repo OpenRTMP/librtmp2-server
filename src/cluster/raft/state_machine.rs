@@ -1442,64 +1442,47 @@ mod tests {
         assert!(SqliteStateMachine::load_last_membership(&db).is_err());
     }
 
+    /// `SetStreamEnabled` with the delete fallback's preserve choice.
+    fn set_enabled(id: &str, enabled: bool, preserve: bool) -> ClusterCommand {
+        ClusterCommand::SetStreamEnabled {
+            id: id.into(),
+            enabled,
+            preserve_pending_delete: preserve,
+        }
+    }
+
+    /// Apply one command and unwrap its response, for one-line assertions.
+    async fn respond(
+        sm: &mut SqliteStateMachine,
+        index: u64,
+        cmd: ClusterCommand,
+    ) -> ClusterResponse {
+        apply_one(sm, index, cmd).await.unwrap()
+    }
+
     #[tokio::test]
     async fn set_stream_enabled_preserves_pending_delete_on_request() {
         let (mut sm, _rx) = sm_with_effects();
-        let s = stream("keep");
-        assert_eq!(
-            apply_one(&mut sm, 1, create(&s)).await.unwrap(),
-            ClusterResponse::Ok
-        );
-        assert_eq!(
-            apply_one(
-                &mut sm,
-                2,
-                ClusterCommand::BeginDeleteStream {
-                    id: "keep".into(),
-                    expected_created_at: None,
-                    expected_delete_token: None,
-                }
-            )
-            .await
-            .unwrap(),
-            ClusterResponse::Ok
-        );
-        assert_eq!(sm.db().stream_pending_delete("keep"), Some(true));
+        let created = create(&stream("k"));
+        assert_eq!(respond(&mut sm, 1, created).await, ClusterResponse::Ok);
+        let begun = ClusterCommand::BeginDeleteStream {
+            id: "k".into(),
+            expected_created_at: None,
+            expected_delete_token: None,
+        };
+        assert_eq!(respond(&mut sm, 2, begun).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(true));
 
-        // The delete fallback disables the row without clearing the marker a
-        // restart needs to finish the accepted delete.
-        assert_eq!(
-            apply_one(
-                &mut sm,
-                3,
-                ClusterCommand::SetStreamEnabled {
-                    id: "keep".into(),
-                    enabled: false,
-                    preserve_pending_delete: true,
-                }
-            )
-            .await
-            .unwrap(),
-            ClusterResponse::Ok
-        );
-        assert_eq!(sm.db().stream_pending_delete("keep"), Some(true));
+        // The delete fallback disables the row but keeps the marker a restart
+        // needs to finish the accepted delete.
+        let keep = set_enabled("k", false, true);
+        assert_eq!(respond(&mut sm, 3, keep).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(true));
 
         // Every other caller still clears it.
-        assert_eq!(
-            apply_one(
-                &mut sm,
-                4,
-                ClusterCommand::SetStreamEnabled {
-                    id: "keep".into(),
-                    enabled: false,
-                    preserve_pending_delete: false,
-                }
-            )
-            .await
-            .unwrap(),
-            ClusterResponse::Ok
-        );
-        assert_eq!(sm.db().stream_pending_delete("keep"), Some(false));
+        let clear = set_enabled("k", false, false);
+        assert_eq!(respond(&mut sm, 4, clear).await, ClusterResponse::Ok);
+        assert_eq!(sm.db().stream_pending_delete("k"), Some(false));
     }
 
     #[tokio::test]
