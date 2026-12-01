@@ -3,6 +3,39 @@
   "extends": [
     "config:recommended"
   ],
+  "minimumReleaseAge": null,
+  "baseBranchPatterns": [
+    "$default",
+    "master",
+    "develop",
+    "development",
+    "dev",
+    "staging",
+    "production",
+    "preview",
+    "beta",
+    "alpha",
+    "nightly",
+    "/^release\\//",
+    "/^maintenance\\//",
+    "/^stable\\//",
+    "/^feature\\//",
+    "/^feat\\//",
+    "/^fix\\//",
+    "/^hotfix\\//"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/target/**",
+    "**/.venv/**",
+    "**/__pycache__/**",
+    "**/.pytest_cache/**"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "description": "Keep OpenRaft crates in sync to avoid incompatible patch-level APIs",
@@ -17,6 +50,21 @@
         "openraft-rt-tokio"
       ],
       "groupName": "OpenRaft crates"
+    },
+    {
+      "description": "Group GitHub Actions updates into one PR",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Group base image and Compose image updates",
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose"
+      ],
+      "groupName": "Container images"
     }
   ]
 }
