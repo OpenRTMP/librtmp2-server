@@ -176,8 +176,8 @@ impl StateCoordinator {
         }
     }
 
-    /// Disable (or enable) without clearing `pending_delete`, so the marker a
-    /// restart needs to finish a half-done delete survives the delete fallback.
+    /// Disable without clearing `pending_delete`, so the marker a restart needs
+    /// to finish a half-done delete survives the delete fallback.
     pub fn set_stream_enabled_preserving_pending_delete(
         &self,
         id: &str,

@@ -1405,11 +1405,9 @@ fn mark_http_delete_sticky(state: &AppState, id: &str) {
     deleted.insert(id.to_string());
 }
 
-/// Mark a delete as in progress without enrolling the stream in the RTMP
-/// drain. The durable `BeginDeleteStream` write has not committed yet, so a
-/// later failure must not have torn down live sessions. Only the sticky set is
-/// touched: it is the in-progress guard read by the DELETE/player handlers and
-/// by `prune_markers_if_due`.
+/// Mark a delete as in progress without enrolling the stream in the RTMP drain:
+/// the durable begin has not committed yet, so a later failure must not have
+/// torn down live sessions.
 fn mark_http_delete_in_progress(state: &AppState, id: &str) {
     state.sticky_deleted_streams.lock().insert(id.to_string());
 }
@@ -1432,8 +1430,7 @@ fn stream_delete_local_sessions(state: &AppState, id: &str) -> (usize, usize) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinalizeDeleteOutcome {
     Deleted,
-    /// The finalize write was dispatched but its outcome is unknown: the row
-    /// may already be gone. Never roll it back; reconcile instead.
+    /// The finalize was dispatched but its outcome is unknown: never roll back.
     Ambiguous,
     Failed,
 }
@@ -1479,9 +1476,8 @@ fn classify_finalize_delete(
             FinalizeDeleteOutcome::Failed
         }
         Err(e) if e.cluster_write_may_have_committed() => {
-            // The finalize may have committed after the caller-side timeout.
-            // Rolling back here could re-enable a row that is already gone.
-            // Keep the marker and let the caller reconcile.
+            // The finalize may have committed: never roll back a row that may
+            // already be gone. Keep the marker and let the caller reconcile.
             FinalizeDeleteOutcome::Ambiguous
         }
         Err(_) => {
@@ -1573,10 +1569,8 @@ fn keep_stream_disabled_after_failed_delete(
             }
         }
     }
-    // Last resort: only disable, and keep any pending marker the failed
-    // finalize left behind so a restart can still finish the delete. Never
-    // mark a possible replacement pending; the fenced begin above refused to
-    // do that.
+    // Last resort: disable without clearing a pending marker the failed
+    // finalize left behind. Never mark a possible replacement pending.
     if let Err(e) = state
         .coordinator
         .set_stream_enabled_preserving_pending_delete(id, false)
@@ -1743,20 +1737,16 @@ async fn wait_and_finalize_stream_delete(
                 if attempt < FINALIZE_ATTEMPTS =>
             {
                 attempt += 1;
-                // `finalize_stream_delete` clears the marker on a conflict;
-                // keep the stream disabled while the retry loop runs. An
-                // ambiguous outcome is retried as well: the row may already be
-                // gone, which the next attempt reports as NotFound.
+                // `finalize_stream_delete` clears the marker on a conflict, so
+                // keep the stream disabled while the retry loop runs; an
+                // ambiguous outcome is retried too.
                 mark_http_delete_sticky(&state, &id);
                 tokio::time::sleep(FINALIZE_RETRY_DELAY).await;
             }
             FinalizeDeleteOutcome::Ambiguous | FinalizeDeleteOutcome::Failed => {
                 // The accepted delete must never leave the stream publishable:
-                // the last finalize attempt may have been preceded by a
-                // successful re-enable in `finalize_stream_delete`'s generic
-                // error arm. Re-disable it and restore the pending marker so
-                // startup recovery or a later DELETE can finish the accepted
-                // delete, then release the in-memory HTTP marker.
+                // re-disable it, restore the pending marker and release the
+                // in-memory HTTP marker.
                 keep_stream_disabled_after_failed_delete(
                     &state,
                     &id,
@@ -1852,6 +1842,7 @@ async fn handle_stream_delete(
         };
 
     mark_http_delete_in_progress(&state, &id);
+    let delete_token = expected_delete_token.clone();
     if let Err(e) = state.coordinator.begin_delete_stream_expecting(
         &id,
         Some(expected_created_at),
@@ -1891,21 +1882,14 @@ async fn handle_stream_delete(
             return err_json(StatusCode::NOT_FOUND, "NOT_FOUND", "Stream not found");
         }
         if e.cluster_write_may_have_committed() {
-            // BeginDeleteStream may still commit after a timeout or a dropped
-            // forward: enroll the stream in the drain now and schedule finalize
-            // reconciliation. The marker was only an in-progress guard until
-            // this point, so no sessions were torn down on a definitive failure.
+            // The begin may still commit: enroll the stream now and reconcile,
+            // instead of tearing down sessions for a delete that was refused.
             mark_http_delete_sticky(&state, &id);
             crate::log_warn!(
                 "HTTP: DELETE /api/v1/streams/{id} begin_delete outcome is unknown; \
                  reconciling via background finalize"
             );
-            return accept_delete_for_reconcile(
-                &state,
-                &id,
-                expected_created_at,
-                expected_delete_token.clone(),
-            );
+            return accept_delete_for_reconcile(&state, &id, expected_created_at, delete_token);
         }
         clear_http_delete_marker(&state, &id);
         let (status, code, reason, message) = delete_stream_error(&e);
@@ -1932,14 +1916,8 @@ async fn handle_stream_delete(
                 Json(json!({"status": "deleted"})).into_response()
             }
             FinalizeDeleteOutcome::Ambiguous => {
-                // The finalize may have committed but its result was lost.
                 // Do not roll back; answer 202 and reconcile in the background.
-                accept_delete_for_reconcile(
-                    &state,
-                    &id,
-                    expected_created_at,
-                    expected_delete_token.clone(),
-                )
+                accept_delete_for_reconcile(&state, &id, expected_created_at, delete_token)
             }
             FinalizeDeleteOutcome::Failed => {
                 log_http_access(
@@ -4454,6 +4432,14 @@ mod tests {
         state.db.with_conn(|c| c.execute_batch(sql)).unwrap();
     }
 
+    /// `(created_at, delete_token)` of an existing stream row.
+    fn stream_meta(state: &AppState, id: &str) -> (i64, String) {
+        match state.db.stream_get_with_token(id) {
+            DbLookup::Ok((stream, token)) => (stream.created_at, token),
+            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
+        }
+    }
+
     /// Makes every `streams` read fail (the SELECT names a column that no
     /// longer exists) so handlers hit their `DbLookup::Failed` branches.
     fn break_stream_reads(state: &AppState) {
@@ -4813,10 +4799,7 @@ mod tests {
     async fn background_finalize_failure_keeps_the_stream_recoverable() {
         let state = roomy_state();
         add_stream(&state, "retryfail");
-        let (created_at, token) = match state.db.stream_get_with_token("retryfail") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, token) = stream_meta(&state, "retryfail");
         exec_sql(
             &state,
             "CREATE TRIGGER no_delete BEFORE DELETE ON streams \
@@ -4842,10 +4825,7 @@ mod tests {
     async fn ambiguous_delete_answers_202_and_reconciles() {
         let state = roomy_state();
         add_stream(&state, "amb-202");
-        let (created_at, token) = match state.db.stream_get_with_token("amb-202") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, token) = stream_meta(&state, "amb-202");
 
         let response = accept_delete_for_reconcile(&state, "amb-202", created_at, Some(token));
 
@@ -4866,10 +4846,7 @@ mod tests {
     async fn terminal_fallback_retries_the_identity_fenced_begin() {
         let state = roomy_state();
         add_stream(&state, "once");
-        let (created_at, token) = match state.db.stream_get_with_token("once") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, token) = stream_meta(&state, "once");
         // Fail the first pending-delete UPDATE, then let the retry through.
         exec_sql(
             &state,
@@ -4912,10 +4889,7 @@ mod tests {
     async fn failed_delete_terminal_state_keeps_the_stream_disabled_and_pending() {
         let state = roomy_state();
         add_stream(&state, "keepdisabled");
-        let (created_at, delete_token) = match state.db.stream_get_with_token("keepdisabled") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, delete_token) = stream_meta(&state, "keepdisabled");
         assert!(matches!(
             state.db.stream_get("keepdisabled"),
             DbLookup::Ok(stream) if stream.enabled
@@ -4977,10 +4951,7 @@ mod tests {
     async fn failed_delete_terminal_state_does_not_touch_a_replacement() {
         let state = roomy_state();
         add_stream(&state, "replaced");
-        let (created_at, delete_token) = match state.db.stream_get_with_token("replaced") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, delete_token) = stream_meta(&state, "replaced");
         assert_eq!(state.db.stream_delete("replaced"), Some(true));
         add_stream(&state, "replaced");
         let (_, replacement_token) = match state.db.stream_get_with_token("replaced") {
@@ -5011,10 +4982,7 @@ mod tests {
     async fn failed_delete_terminal_fallback_keeps_the_original_row_state() {
         let state = roomy_state();
         add_stream(&state, "fallback");
-        let (created_at, delete_token) = match state.db.stream_get_with_token("fallback") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, delete_token) = stream_meta(&state, "fallback");
         // Both the fenced begin and the plain disable go through this UPDATE;
         // the terminal fallback must log and leave the row alone when the DB
         // refuses every write instead of panicking or deleting it.
@@ -5042,10 +5010,7 @@ mod tests {
     async fn failed_delete_terminal_ignores_a_row_that_vanished() {
         let state = roomy_state();
         add_stream(&state, "vanished");
-        let (created_at, delete_token) = match state.db.stream_get_with_token("vanished") {
-            DbLookup::Ok((stream, token)) => (stream.created_at, token),
-            DbLookup::Missing | DbLookup::Failed => panic!("stream missing"),
-        };
+        let (created_at, delete_token) = stream_meta(&state, "vanished");
         assert_eq!(state.db.stream_delete("vanished"), Some(true));
 
         keep_stream_disabled_after_failed_delete(
