@@ -1443,6 +1443,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_stream_enabled_preserves_pending_delete_on_request() {
+        let (mut sm, _rx) = sm_with_effects();
+        let s = stream("keep");
+        assert_eq!(
+            apply_one(&mut sm, 1, create(&s)).await.unwrap(),
+            ClusterResponse::Ok
+        );
+        assert_eq!(
+            apply_one(
+                &mut sm,
+                2,
+                ClusterCommand::BeginDeleteStream {
+                    id: "keep".into(),
+                    expected_created_at: None,
+                    expected_delete_token: None,
+                }
+            )
+            .await
+            .unwrap(),
+            ClusterResponse::Ok
+        );
+        assert_eq!(sm.db().stream_pending_delete("keep"), Some(true));
+
+        // The delete fallback disables the row without clearing the marker a
+        // restart needs to finish the accepted delete.
+        assert_eq!(
+            apply_one(
+                &mut sm,
+                3,
+                ClusterCommand::SetStreamEnabled {
+                    id: "keep".into(),
+                    enabled: false,
+                    preserve_pending_delete: true,
+                }
+            )
+            .await
+            .unwrap(),
+            ClusterResponse::Ok
+        );
+        assert_eq!(sm.db().stream_pending_delete("keep"), Some(true));
+
+        // Every other caller still clears it.
+        assert_eq!(
+            apply_one(
+                &mut sm,
+                4,
+                ClusterCommand::SetStreamEnabled {
+                    id: "keep".into(),
+                    enabled: false,
+                    preserve_pending_delete: false,
+                }
+            )
+            .await
+            .unwrap(),
+            ClusterResponse::Ok
+        );
+        assert_eq!(sm.db().stream_pending_delete("keep"), Some(false));
+    }
+
+    #[tokio::test]
     async fn stream_lifecycle_commands_and_effects() {
         let (mut sm, rx) = sm_with_effects();
         let s = stream("s1");
