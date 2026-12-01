@@ -1,0 +1,240 @@
+{
+ "schema": 1,
+ "repo": "OpenRTMP/librtmp2-server",
+ "kind": "release",
+ "version": "0.8.2",
+ "tag": "v0.8.2",
+ "commit": "0488c8f77025bd1747edba8b6c4dbebc871504c9",
+ "date": "2026-12-01T22:44:10Z",
+ "run_url": "https://github.com/OpenRTMP/librtmp2-server/actions/runs/46758115987",
+ "deps": {
+  "librtmp2": "0.17.4"
+ },
+ "environment": {
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "vcpus": 4,
+  "ram_gib": 15.6,
+  "kernel": "Linux 7.0.0-1020-azure x86_64",
+  "rustc": "1.100.1",
+  "runner": "GitHub-hosted ubuntu26 (image 20261122.9.1)",
+  "shared_vm": true
+ },
+ "suites": {
+  "http_api": {
+   "http_api/create_stream": {
+    "ns": 263322.4262607739,
+    "ci_rel": 0.014615570312732348,
+    "bytes": null,
+    "elements": null
+   },
+   "http_api/health": {
+    "ns": 134607.97358660222,
+    "ci_rel": 0.024855014078868806,
+    "bytes": null,
+    "elements": null
+   },
+   "http_api/list_streams": {
+    "ns": 10264823.794889662,
+    "ci_rel": 0.0020975467635090373,
+    "bytes": null,
+    "elements": null
+   }
+  }
+ },
+ "sweep": {
+  "handshake": {
+   "openrtmp": [
+    6735.9,
+    3.46,
+    3.07,
+    7.96,
+    8.99
+   ],
+   "nginx": [
+    683.9,
+    42.74,
+    42.72,
+    44.29,
+    44.81
+   ],
+   "mediamtx": [
+    4896.3,
+    5.23,
+    5.15,
+    8.85,
+    11.62
+   ]
+  },
+  "play_handshake": {
+   "openrtmp": [
+    5905.9,
+    3.6,
+    3.15,
+    6.96,
+    10.14
+   ],
+   "nginx": [
+    350.1,
+    83.91,
+    83.94,
+    86.03,
+    86.88
+   ],
+   "mediamtx": [
+    4467.6,
+    5.26,
+    4.51,
+    10.78,
+    12.2
+   ]
+  },
+  "join": {
+   "1": {
+    "openrtmp": [
+     0.58,
+     0.58,
+     74.53
+    ],
+    "nginx": [
+     82.36,
+     82.36,
+     74.35
+    ],
+    "mediamtx": [
+     0.87,
+     0.87,
+     74.41
+    ]
+   },
+   "25": {
+    "openrtmp": [
+     2.4,
+     3.47,
+     74.46
+    ],
+    "nginx": [
+     84.54,
+     86.12,
+     74.29
+    ],
+    "mediamtx": [
+     2.98,
+     5.46,
+     74.48
+    ]
+   },
+   "100": {
+    "openrtmp": [
+     3.81,
+     7.15,
+     74.32
+    ],
+    "nginx": [
+     86.42,
+     89.1,
+     74.23
+    ],
+    "mediamtx": [
+     6.14,
+     9.66,
+     74.33
+    ]
+   }
+  },
+  "load": {
+   "500": {
+    "openrtmp": [
+     24.4,
+     57.02,
+     73.67,
+     35.9,
+     23.5
+    ],
+    "nginx": [
+     104.11,
+     119.6,
+     73.59,
+     57.1,
+     21.5
+    ],
+    "mediamtx": [
+     64.06,
+     124.12,
+     73.59,
+     102.9,
+     96.5
+    ]
+   },
+   "1000": {
+    "openrtmp": [
+     33.31,
+     79.53,
+     73.63,
+     73.6,
+     33.4
+    ],
+    "nginx": [
+     166.08,
+     253.55,
+     58.33,
+     87.3,
+     27.4
+    ],
+    "mediamtx": [
+     110.25,
+     216.33,
+     73.65,
+     193.4,
+     161.8
+    ]
+   },
+   "2000": {
+    "openrtmp": [
+     106.84,
+     205.81,
+     73.67,
+     128.5,
+     54.3
+    ],
+    "mediamtx": [
+     477.84,
+     1245.76,
+     37.26,
+     190.4,
+     290.3
+    ]
+   }
+  },
+  "versions": {
+   "openrtmp": {
+    "version": "0.8.2",
+    "detail": "librtmp2 0.17.4",
+    "language": "Rust"
+   },
+   "mediamtx": {
+    "version": "v1.21.4",
+    "detail": "",
+    "language": "Go"
+   },
+   "liveforge": {
+    "version": "main @ a93fa22",
+    "detail": "",
+    "language": "Go"
+   },
+   "srs": {
+    "version": "v6.0-r3",
+    "detail": "",
+    "language": "C++"
+   },
+   "nginx": {
+    "version": "nginx 1.31.8",
+    "detail": "nginx-rtmp-module @ 6c7719d",
+    "language": "C"
+   }
+  },
+  "params": {
+   "load viewers": "500 1000 2000",
+   "publisher": "ffmpeg 1280x720@30 H.264 2.5 Mbps + AAC 128 kbps"
+  }
+ }
+}
