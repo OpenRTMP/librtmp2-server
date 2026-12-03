@@ -72,6 +72,8 @@ cluster = [
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking", "query"] }
+# Pin an available non-deprecated provider for cluster tests without changing production TLS.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serial_test = "4"
 criterion = { version = "0.8", features = ["html_reports"] }
 
