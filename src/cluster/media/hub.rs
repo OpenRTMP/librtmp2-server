@@ -2028,7 +2028,7 @@ mod tests {
     }
 
     fn tls_for(node: u64) -> (Arc<ServerConfig>, Arc<ClientConfig>) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let dir =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cluster-tls");
         let cert = dir.join(format!("node{node}.pem"));
