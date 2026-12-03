@@ -34,8 +34,9 @@ file citable on its own: no need to read the workflow that produced it.
 - **handshake** - connect + publish handshakes per second and their latency
   percentiles, `count=120, concurrency=30`.
 - **play_handshake** - the same for connect + play.
-- **join** - late-joiner latency with 1 / 25 / 100 viewers already attached,
-  plus frames per viewer.
+- **join** - late-joiner latency for batches of 1 / 25 / 100 viewers joining
+  together, plus frames per viewer. The tier is the number of viewers joining
+  in that batch, not a number of pre-existing subscribers.
 - **load** - 500 / 1000 / 2000 viewers: join latency, frames per viewer, and the
   server's CPU and peak RSS measured over one fixed window.
 
@@ -51,7 +52,11 @@ between two files is attributable.
 # librtmp2 must be a sibling checkout of librtmp2-server
 git clone https://github.com/OpenRTMP/librtmp2-server
 git clone https://github.com/OpenRTMP/librtmp2
-cd librtmp2 && cargo build --release --examples && cd ../librtmp2-server
+cd librtmp2-server
+# build the same client version the published sweep used
+LIBRTMP2_VERSION="$(awk '/^name = "librtmp2"$/{getline; split($0, a, "\""); print a[2]; exit}' Cargo.lock)"
+git -C ../librtmp2 checkout "v${LIBRTMP2_VERSION}"
+(cd ../librtmp2 && cargo build --release --examples)
 cargo build --release
 scripts/run_rtmp_benchmarks.sh /tmp/bench
 ```
@@ -63,9 +68,16 @@ Competitor binaries are optional and skipped with a warning when absent:
 header lists all of them.
 
 To get a JSON file like the published ones, save the script's output as
-`sweep.log` in the repository root, run `scripts/bench_report.py collect`
-(warning "no Criterion results" is expected if you only ran the sweep), then
-`scripts/bench_sweep.py merge`; pass the same peer versions with
+`sweep.log` in the repository root, then collect it. `--kind manual` marks the
+run as hand-started, and `--repo` must name this repository so `deps.librtmp2`
+is recorded:
+
+```bash
+scripts/bench_report.py collect --kind manual --repo OpenRTMP/librtmp2-server
+```
+
+The "no Criterion results" warning is expected if you only ran the sweep. Then
+run `scripts/bench_sweep.py merge`; pass the same peer versions with
 `--version KEY=VERSION|DETAIL|LANGUAGE` and the load parameters with
 `--param NAME=VALUE`. `merge` writes the `sweep` key into `results.json` and
 refuses to write an incomplete sweep.
