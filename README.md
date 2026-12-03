@@ -12,6 +12,8 @@ Focused on RTMP/E-RTMP only. SQLite-backed. JSON stats. Nginx-compatible XML.
 ![GitHub Release](https://img.shields.io/github/v/release/OpenRTMP/librtmp2-server)
 ![Language](https://img.shields.io/badge/language-Rust-orange)
 
+[Quickstart](https://openrtmp.org/quickstart/) · [nginx-rtmp alternatives compared](https://openrtmp.org/guides/nginx-rtmp-alternatives/) · [openrtmp.org](https://openrtmp.org/)
+
 ---
 
 ## Project Status
@@ -42,6 +44,8 @@ Focused on RTMP/E-RTMP only. SQLite-backed. JSON stats. Nginx-compatible XML.
 Not supported: DASH, LL-HLS, WebRTC, SRT and adaptive-bitrate ladders.
 
 Test your OBS/FFmpeg workflow before using this for critical streams. It is not a drop-in replacement for `nginx-rtmp`.
+
+What is actually verified against which encoder or server version, and what is not tested yet: [interop matrix](https://github.com/OpenRTMP/librtmp2/blob/main/docs/interop.md). Cross-server benchmark data and how to rerun it: [`bench/README.md`](bench/README.md).
 
 ---
 
