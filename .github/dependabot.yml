@@ -1,22 +1,23 @@
+# Version updates are handled by Renovate; Dependabot runs security updates only.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "daily"
-    groups:
-      github-actions:
-        patterns:
-          - "*"
+    open-pull-requests-limit: 0
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "daily"
+    open-pull-requests-limit: 0
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "daily"
+    open-pull-requests-limit: 0
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "daily"
+    open-pull-requests-limit: 0

@@ -3,7 +3,21 @@
   "extends": [
     "config:recommended"
   ],
+  "ignorePresets": [
+    "group:monorepos",
+    "group:recommended"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "dependencyDashboardApproval": false,
+  "vulnerabilityAlerts": {
+    "enabled": true
+  },
+  "osvVulnerabilityAlerts": true,
   "minimumReleaseAge": null,
+  "prCreation": "immediate",
+  "prHourlyLimit": 0,
   "baseBranchPatterns": [
     "$default",
     "master",
@@ -22,7 +36,8 @@
     "/^feature\\//",
     "/^feat\\//",
     "/^fix\\//",
-    "/^hotfix\\//"
+    "/^hotfix\\//",
+    "/^ci\\//"
   ],
   "ignorePaths": [
     "**/node_modules/**",
@@ -50,21 +65,6 @@
         "openraft-rt-tokio"
       ],
       "groupName": "OpenRaft crates"
-    },
-    {
-      "description": "Group GitHub Actions updates into one PR",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "groupName": "GitHub Actions"
-    },
-    {
-      "description": "Group base image and Compose image updates",
-      "matchManagers": [
-        "dockerfile",
-        "docker-compose"
-      ],
-      "groupName": "Container images"
     }
   ]
 }
