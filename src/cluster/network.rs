@@ -2059,6 +2059,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn oversized_snapshot_frame_is_rejected_before_budget_reservation() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&super::MAX_FRAME.to_be_bytes());
@@ -2098,6 +2099,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn oversized_snapshot_frame_past_the_peek_window_is_capped_after_decode() {
         // A padded tag escapes the pre-decode peek, so the snapshot cap must
         // still be applied once the frame is decoded and the variant is known
@@ -2118,6 +2120,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn large_non_snapshot_response_past_the_peek_window_is_still_accepted() {
         // read_frame passes allow_large_non_snapshot = true so a peer may send a
         // StatsProxyResp up to MAX_FRAME. An inconclusive peek must not be
@@ -2351,6 +2354,7 @@ mod tests {
     // ---- framing ----------------------------------------------------------
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn frames_roundtrip_small_and_budgeted_sizes() {
         let (mut a, mut b) = tokio::io::duplex(1 << 16);
         write_frame(&mut a, &ControlMessage::TopologyReq)
@@ -2379,6 +2383,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn oversized_non_snapshot_control_frame_rejected_unless_allowed() {
         // A frame just above the shared writer cap is rejected from its
         // declared length, before any body is read or budget is reserved.
@@ -2408,6 +2413,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn malformed_truncated_and_over_budget_frames_error() {
         let mut bytes = 8u32.to_be_bytes().to_vec();
         bytes.extend_from_slice(b"notjson!");
@@ -2449,6 +2455,7 @@ mod tests {
     // ---- handshakes ---------------------------------------------------------
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn server_auth_handshake_rejects_bad_clients() {
         // Rate-limited source.
         let ip = test_ip(60);
