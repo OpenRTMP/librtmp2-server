@@ -41,7 +41,7 @@ openssl = { version = "0.10.70", optional = true, features = ["vendored"] }
 openraft = { version = "=0.10.2", optional = true, features = ["serde", "type-alias"] }
 openraft-legacy = { version = "=0.10.2", optional = true, features = ["serde"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "aws_lc_rs", "std", "tls12"] }
 rustls-pemfile = { version = "2", optional = true }
 futures = { version = "0.3", optional = true }
 bytes = { version = "1", optional = true }
@@ -74,7 +74,7 @@ cluster = [
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking", "query"] }
-# Pin an available non-deprecated provider for cluster tests without changing production TLS.
+# Use the same non-deprecated provider for cluster tests as in production.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serial_test = "4"
 criterion = { version = "0.8", features = ["html_reports"] }

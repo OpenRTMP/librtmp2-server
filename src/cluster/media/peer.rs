@@ -780,8 +780,7 @@ mod tests {
     }
 
     fn tls_for(node: u64) -> (Arc<ServerConfig>, Arc<ClientConfig>) {
-        // Tests link both rustls backends, so select AWS-LC explicitly.
-        // Production builds still select ring through their Cargo features.
+        // Use the same AWS-LC provider as the production cluster.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let cert = fixture(&format!("node{node}.pem"));
         let key = fixture(&format!("node{node}.key"));

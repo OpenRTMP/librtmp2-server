@@ -432,7 +432,7 @@ pub fn build_server_tls(
     for cert in load_certs(ca_path)? {
         roots.add(cert).map_err(|e| format!("add CA cert: {e}"))?;
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots),
         Arc::clone(&provider),
@@ -460,7 +460,7 @@ pub fn build_client_tls(
     for cert in load_certs(ca_path)? {
         roots.add(cert).map_err(|e| format!("add CA cert: {e}"))?;
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("client tls protocol versions: {e}"))?
