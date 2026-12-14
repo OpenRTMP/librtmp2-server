@@ -9,9 +9,10 @@ FROM --platform=$BUILDPLATFORM ghcr.io/rust-cross/rust-musl-cross:${TARGETARCH}-
 
 # Vendored OpenSSL is compiled for the musl target instead of linking the
 # builder host's glibc OpenSSL. Perl and make are required by openssl-src.
+# CMake is available for AWS-LC's native build.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        pkg-config perl make ca-certificates git \
+        pkg-config perl make cmake ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 
 ARG LIBRTMP2_GIT=https://github.com/OpenRTMP/librtmp2.git

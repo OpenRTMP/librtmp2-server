@@ -1493,7 +1493,7 @@ impl Db {
                     rusqlite::Error::SqliteFailure(ref err, _)
                         if err.code == rusqlite::ErrorCode::ConstraintViolation
                             && matches!(
-                                err.extended_code,
+                                err.extended_code.get(),
                                 rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
                                     | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
                             )
