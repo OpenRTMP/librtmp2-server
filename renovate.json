@@ -1,23 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "github>OpenRTMP/.github:renovate-preset"
   ],
-  "ignorePresets": [
-    "group:monorepos",
-    "group:recommended"
-  ],
-  "dependencyDashboard": {
-    "enabled": true
-  },
-  "dependencyDashboardApproval": false,
-  "vulnerabilityAlerts": {
-    "enabled": true
-  },
-  "osvVulnerabilityAlerts": true,
-  "minimumReleaseAge": null,
-  "prCreation": "immediate",
-  "prHourlyLimit": 0,
   "baseBranchPatterns": [
     "$default",
     "master",
@@ -48,9 +33,6 @@
     "**/__pycache__/**",
     "**/.pytest_cache/**"
   ],
-  "lockFileMaintenance": {
-    "enabled": true
-  },
   "packageRules": [
     {
       "description": "Keep OpenRaft crates in sync to avoid incompatible patch-level APIs",
