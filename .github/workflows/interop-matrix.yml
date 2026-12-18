@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# Interop matrix: every real client against this server, over RTMP and RTMPS.
+#
+# Transports:
+# - rtmp   plaintext, RTMP port.
+# - rtmps  TLS, RTMPS port. Both listeners run at the same time, so a cell
+#          proves its own transport: an rtmps URL cannot talk to the plaintext
+#          port and vice versa.
+#
+# Clients (scripts/interop-cell.sh):
+# - ffmpeg-pub     ffmpeg publishes a generated H.264 + AAC stream.
+# - obs            OBS Studio renders a still-image scene on a private Xvfb
+#                  display and streams it.
+# - gst-pub        GStreamer publishes (x264enc ! flvmux ! rtmpsink).
+# - ffmpeg-play    ffmpeg pulls and records.
+# - gst-play       GStreamer pulls (rtmpsrc).
+# - vlc-play       VLC pulls and re-muxes to TS.
+# - rtmpdump-play  librtmp's rtmpdump pulls.
+#
+# Every play cell publishes with ffmpeg first, then asserts that the player
+# received real media (recorded file + ffprobe packet count). Every publish
+# cell asserts from the server's stats that the publisher is live with a
+# measured bitrate. The rejected profile publishes with an unknown key: the
+# client may fail or retry, the server must never show it as live.
+#
+# Profiles (parameters in scripts/interop-cell.sh):
+# - default      720p30, 2500 kbit/s.
+# - low-bitrate  360p30, 400 kbit/s.
+# - high-bitrate 1080p30, 8000 kbit/s.
+# - hevc         Enhanced-RTMP HEVC (FourCC hvc1), ffmpeg only.
+# - rejected     unknown publish key; the server must reject it.
+# - late-join    player joins 8 s after the publisher started: it must get the
+#                cached sequence headers, keyframe and the live stream.
+# - multi-player three players at once, each must receive media.
+#
+# There is no continue-on-error: a cell that does not get its expected
+# outcome is red.
+
+name: Interop matrix (RTMP/RTMPS clients)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/interop-*.sh"
+      - ".github/workflows/interop-matrix.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/interop-*.sh"
+      - ".github/workflows/interop-matrix.yml"
+  # Weekly, so runner-image and client-version drift shows up before it
+  # breaks a pull request.
+  schedule:
+    - cron: "43 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-matrix-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build the server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: librtmp2-server
+          path: target/release/librtmp2-server
+          if-no-files-found: error
+
+  interop:
+    name: ${{ matrix.client }} / ${{ matrix.transport }} / ${{ matrix.profile }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [ffmpeg-pub, obs, gst-pub, ffmpeg-play, gst-play, vlc-play, rtmpdump-play]
+        transport: [rtmp, rtmps]
+        profile: [default]
+        include:
+          # Extra profiles. Each entry is a complete cell: once profile differs
+          # from the base list, GitHub creates a new combination with exactly
+          # the keys listed here.
+          - { client: ffmpeg-pub, transport: rtmp, profile: low-bitrate }
+          - { client: ffmpeg-pub, transport: rtmps, profile: low-bitrate }
+          - { client: ffmpeg-pub, transport: rtmp, profile: high-bitrate }
+          - { client: ffmpeg-pub, transport: rtmps, profile: high-bitrate }
+          - { client: ffmpeg-pub, transport: rtmp, profile: hevc }
+          - { client: ffmpeg-pub, transport: rtmps, profile: hevc }
+          - { client: ffmpeg-pub, transport: rtmp, profile: rejected }
+          - { client: ffmpeg-pub, transport: rtmps, profile: rejected }
+          - { client: obs, transport: rtmp, profile: rejected }
+          - { client: obs, transport: rtmps, profile: rejected }
+          - { client: gst-pub, transport: rtmp, profile: rejected }
+          - { client: gst-pub, transport: rtmps, profile: rejected }
+          - { client: ffmpeg-play, transport: rtmp, profile: late-join }
+          - { client: ffmpeg-play, transport: rtmps, profile: late-join }
+          - { client: ffmpeg-play, transport: rtmp, profile: multi-player }
+          - { client: ffmpeg-play, transport: rtmps, profile: multi-player }
+    env:
+      CLIENT: ${{ matrix.client }}
+      TRANSPORT: ${{ matrix.transport }}
+      PROFILE: ${{ matrix.profile }}
+      ARTIFACT_DIR: artifacts/${{ matrix.client }}-${{ matrix.transport }}-${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: librtmp2-server
+          path: bin
+
+      - name: Install the client
+        run: |
+          sudo apt-get update
+          # ffmpeg is both a client under test and the assertion tool
+          # (ffprobe) and the reference publisher for play cells.
+          packages=(ffmpeg)
+          case "$CLIENT" in
+            gst-*) packages+=(gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav) ;;
+            vlc-*) packages+=(vlc-bin vlc-plugin-base) ;;
+            rtmpdump-*) packages+=(rtmpdump) ;;
+            obs) packages+=(obs-studio xvfb) ;;
+          esac
+          if [ "$CLIENT" = obs ]; then
+            sudo apt-get install -y "${packages[@]}"
+          else
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
+          command -v jq curl openssl ffprobe
+
+      - name: Run the cell
+        run: |
+          chmod +x bin/librtmp2-server
+          SERVER_BIN=bin/librtmp2-server \
+            bash scripts/interop-cell.sh "$CLIENT" "$TRANSPORT" "$PROFILE" "$ARTIFACT_DIR"
+
+      - name: Report the outcome
+        if: always()
+        run: |
+          {
+            echo "### ${CLIENT} / ${TRANSPORT} / ${PROFILE}"
+            echo ""
+            echo "- Result: **${{ job.status }}**"
+            if [ -f "$ARTIFACT_DIR/versions.log" ]; then
+              echo ""
+              echo "<details><summary>Client versions</summary>"
+              echo ""
+              echo '```'
+              cat "$ARTIFACT_DIR/versions.log"
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: interop-${{ matrix.client }}-${{ matrix.transport }}-${{ matrix.profile }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 7
