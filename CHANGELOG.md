@@ -13,6 +13,12 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Fixed
+- Benchmarks: the sweep configures SRS in the syntax SRS 6 accepts. SRS
+  exited at startup before, which also dropped LiveForge from the results
+  and blocked re-measuring a published release. A re-measurement now uses the
+  sweep script of the workflow's commit instead of the one in the tag.
+
 ## [0.8.3] — 2026-12-22
 
 ### Fixed

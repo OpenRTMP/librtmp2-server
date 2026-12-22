@@ -92,6 +92,15 @@ jobs:
           ref: ${{ (inputs.tag || inputs.release_tag) || github.sha }}
           persist-credentials: false
 
+      - name: Use the sweep script that matches this workflow (re-measurement)
+        if: env.TAG != ''
+        run: |
+          # The competitor versions are pinned in this workflow, so the script
+          # that configures them must come from the same commit. The one in an
+          # older tag may not fit the current pins.
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git checkout --quiet "$GITHUB_SHA" -- scripts/run_rtmp_benchmarks.sh
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 

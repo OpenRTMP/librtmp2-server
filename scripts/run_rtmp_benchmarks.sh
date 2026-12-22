@@ -514,9 +514,7 @@ daemon              off;
 pid                 $WORK_DIR/srs/srs.pid;
 srs_log_tank        file;
 srs_log_file        $WORK_DIR/logs/srs.log;
-rtmp {
-    listen          1938;
-}
+listen              1938;
 http_api {
     enabled off;
 }
