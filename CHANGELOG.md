@@ -26,6 +26,10 @@ begin at `1.0.0`.
   while every other constraint failure stays a database error.
 
 ### Changed
+- Dependency bump: `librtmp2` 0.17.4 -> 0.17.5. That release addresses
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650 in `serde_json` and updates
+  transitive dependencies; there is no public signature or API change, so no
+  server code changes.
 - Dependency updates: `rusqlite` 0.44 (bundled SQLite via `libsqlite3-sys`
   0.41), `rustls` 0.23.49 (`aws-lc-rs` 1.20.0), `tokio` 1.54.2, `tracing`
   0.1.45, `serde` 1.0.230, `serde_json` 1.0.157, `hyper` 1.13.1,
