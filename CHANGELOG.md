@@ -13,6 +13,40 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.8.3] — 2026-12-22
+
+### Fixed
+- Cluster TLS builds its rustls configs with an explicit AWS-LC crypto
+  provider instead of the process-wide default, so a process that installed
+  a different provider (or none) can no longer fail while setting up the
+  cluster listener or client. The Docker build installs `cmake` for AWS-LC's
+  native build, and the tests use the same provider as production.
+- SQLite extended error codes are read from rusqlite 0.44's `NonZero<i32>`,
+  so UNIQUE and PRIMARY KEY collisions still take the duplicate-viewer path
+  while every other constraint failure stays a database error.
+
+### Changed
+- Dependency bump: `librtmp2` 0.17.4 -> 0.17.5. That release addresses
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650 in `serde_json` and updates
+  transitive dependencies; there is no public signature or API change, so no
+  server code changes.
+- Dependency updates: `rusqlite` 0.44 (bundled SQLite via `libsqlite3-sys`
+  0.41), `rustls` 0.23.49 (`aws-lc-rs` 1.20.0), `tokio` 1.54.2, `tracing`
+  0.1.45, `serde` 1.0.230, `serde_json` 1.0.157, `hyper` 1.13.1,
+  `hyper-util` 0.1.22, `hyper-rustls` 0.27.11, `rand` 0.10.5, `chrono`
+  0.4.46, `mio` 1.2.6, `socket2` 0.6.7, `cc` 1.15.0 and the matching
+  lockfile maintenance bumps.
+- The Docker base image moves to Alpine 3.25 (#416).
+- CI only: GitHub Actions pins updated, and Renovate/Dependabot now use the
+  shared OpenRTMP policy preset (#413).
+
+### Tests
+- An RTMP/RTMPS client interoperability matrix.
+- The cluster tests that share the global read budgets are serialized (#420).
+
+### Documentation
+- Benchmark data documented and crates.io metadata added (#414).
+
 ## [0.8.2] — 2026-12-01
 
 ### Changed
@@ -1439,7 +1473,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.7.0...v0.8.0
