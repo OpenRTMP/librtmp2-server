@@ -29,6 +29,7 @@ jobs:
       sha: ${{ steps.ref.outputs.sha }}
       tag: ${{ steps.ref.outputs.tag }}
       version: ${{ steps.ref.outputs.version }}
+      target: ${{ steps.ref.outputs.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,8 +47,10 @@ jobs:
           fi
           if SHA="$(git rev-parse -q --verify "refs/tags/$REF^{commit}")"; then
             echo "Tag $REF exists at $SHA; building that commit"
+            TARGET=""
           else
             SHA="$GITHUB_SHA"
+            TARGET="$SHA"
             echo "Tag $REF does not exist yet; building $SHA"
           fi
           VERSION="${REF#v}"
@@ -60,6 +63,7 @@ jobs:
             echo "sha=$SHA"
             echo "tag=$REF"
             echo "version=$VERSION"
+            echo "target=$TARGET"
           } >> "$GITHUB_OUTPUT"
 
   verify:
@@ -173,7 +177,9 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           # Create a missing tag at the commit that was built, not at the
           # default branch's head (which can move while the release builds).
-          target_commitish: ${{ needs.resolve.outputs.sha }}
+          # Empty for an existing tag: GitHub answers with a 403 when this
+          # names a commit whose workflow files differ from the default branch.
+          target_commitish: ${{ needs.resolve.outputs.target }}
           name: librtmp2-server ${{ steps.ver.outputs.version }}
           # The CHANGELOG section goes first; GitHub appends its generated
           # notes (PR list and compare link) below it, and the benchmark job
