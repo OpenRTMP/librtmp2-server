@@ -70,8 +70,9 @@ jobs:
       sweep_complete: ${{ steps.sweep_state.outputs.complete }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    # A benchmark problem must never turn a finished release red.
-    continue-on-error: ${{ (inputs.tag || inputs.release_tag) && true || false }}
+    # A benchmark problem must never turn a finished release red. A
+    # re-measurement started by hand fails visibly instead.
+    continue-on-error: ${{ inputs.tag && true || false }}
     concurrency:
       group: bench-${{ (inputs.tag || inputs.release_tag) || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
@@ -84,7 +85,7 @@ jobs:
       # exist there; judging by the event alone left RUN_SWEEP empty and
       # silently skipped the sweep.
       RUN_SWEEP: ${{ (inputs.tag || inputs.release_tag) != '' || (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.sweep)) }}
-      SWEEP_SERVERS: ${{ github.event_name == 'workflow_dispatch' && inputs.servers || 'lrtmp2-server nginx mediamtx srs liveforge' }}
+      SWEEP_SERVERS: ${{ github.event_name == 'workflow_dispatch' && !inputs.release_tag && inputs.servers || 'lrtmp2-server nginx mediamtx srs liveforge' }}
       LOAD_VIEWERS: ${{ github.event_name == 'workflow_dispatch' && inputs.load_viewers || '500 1000 2000' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,18 +262,6 @@ jobs:
             scripts/run_rtmp_benchmarks.sh "$RUNNER_TEMP/sweep-work" 2>&1 | tee sweep.log
 
       # ---- results -------------------------------------------------------------
-      - name: Note whether the sweep ran to completion
-        id: sweep_state
-        if: always()
-        run: |
-          # A failed competitor leg keeps the finished legs (above), which is
-          # fine for a new release. It must not replace a published record.
-          if [ "$RUN_SWEEP" = "true" ] && [ "${{ steps.sweep.outcome }}" = "success" ]; then
-            echo "complete=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "complete=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Collect results
         run: |
           python3 scripts/bench_report.py collect --suite http_api \
@@ -293,6 +282,29 @@ jobs:
             --version "nginx=nginx ${NGINX_REF#release-}|nginx-rtmp-module @ ${NGINX_RTMP_REF::7}|C" \
             --param "load viewers=$LOAD_VIEWERS" \
             --param "publisher=ffmpeg 1280x720@30 H.264 2.5 Mbps + AAC 128 kbps"
+
+      - name: Note whether the sweep is complete
+        id: sweep_state
+        if: env.RUN_SWEEP == 'true'
+        run: |
+          # A failed or skipped competitor leg keeps the finished legs, which is
+          # fine for a new release. It must not replace a published record, so
+          # check the results themselves: a competitor whose build failed is
+          # skipped without failing the script. A single load step may be
+          # missing, because a server can fail to hold that many viewers.
+          complete=false
+          if [ "${{ steps.sweep.outcome }}" = "success" ] && jq -e '
+            .sweep as $s
+            | ["openrtmp", "nginx", "mediamtx", "srs", "liveforge"]
+            | all(. as $k
+                | ($s.handshake | has($k)) and ($s.play_handshake | has($k))
+                  and ($s.join | length > 0 and all(.[]; has($k)))
+                  and ($s.load | any(.[]; has($k))))
+          ' results.json > /dev/null; then
+            complete=true
+          fi
+          echo "sweep complete: $complete"
+          echo "complete=$complete" >> "$GITHUB_OUTPUT"
 
       - name: Fetch baselines (last release, last main run)
         run: |
@@ -316,6 +328,12 @@ jobs:
             results.json
             comparison.md
           if-no-files-found: ignore
+
+      - name: Refuse an incomplete re-measurement
+        if: inputs.release_tag && steps.sweep_state.outputs.complete != 'true'
+        run: |
+          echo "::error::The sweep is incomplete, so the published benchmarks of $TAG were not replaced. See sweep.log in the artifact."
+          exit 1
 
   publish-main:
     name: update BENCHMARKS.md and latest run
@@ -363,7 +381,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ (inputs.tag || inputs.release_tag) }}
       REPLACE_RECORD: ${{ inputs.release_tag != '' }}
-    continue-on-error: true
+    # As above: only a re-measurement may fail visibly. It updates the release
+    # assets, the release notes and main one after the other; every step can
+    # be repeated, so "Re-run failed jobs" finishes an interrupted one.
+    continue-on-error: ${{ inputs.tag && true || false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -407,3 +428,14 @@ jobs:
           cp ../results.json "bench/releases/$TAG.json"
           # Run the helper of main (data/), not the one of the tag: older tags do not have it.
           ./scripts/push-bench-data.sh "docs(bench): record benchmarks of $TAG [skip ci]" "bench/releases/$TAG.json"
+
+      - name: Check that main has the re-measured results
+        if: inputs.release_tag
+        working-directory: data
+        run: |
+          # push-bench-data.sh only warns when it cannot push.
+          git fetch --quiet --depth 1 origin main
+          if ! git show "FETCH_HEAD:bench/releases/$TAG.json" | cmp -s - ../results.json; then
+            echo "::error::bench/releases/$TAG.json on main does not have these results, but the GitHub Release does. Use \"Re-run failed jobs\" to finish."
+            exit 1
+          fi
