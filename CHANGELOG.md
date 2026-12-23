@@ -13,6 +13,18 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Fixed
+- Benchmarks: the sweep configures SRS in the syntax SRS 6 accepts. SRS
+  exited at startup before, which also dropped LiveForge from the results
+  and blocked re-measuring a published release. A re-measurement now uses the
+  sweep script of the workflow's commit instead of the one in the tag.
+- Benchmarks: a re-measurement replaces published results only when every
+  server has results, and an incomplete or partly published one now fails
+  visibly instead of ending green.
+- Release workflow: publishing the GitHub Release for an existing tag no
+  longer fails with a 403 when workflow files changed on `main` after the tag
+  was created. That failure also skipped the Docker image and the benchmarks.
+
 ## [0.8.3] — 2026-12-22
 
 ### Fixed
