@@ -308,14 +308,21 @@ class Bench:
         return subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, text=True)
 
     def measure(self, sc, server, streams, urls):
-        """HTTP load first, so the viewers join while it is running; the server's
-        usage is taken over the `secs` in which both are in their steady state."""
-        load = self.start_load(sc, streams, sc["secs"] + 4 + GOP_SECS) if sc["clients"] else None
+        """Viewers join while the HTTP load is running. Without a target rate they
+        join before it instead: the faster build would otherwise count more of the
+        small answers from the time without viewers. The server's usage is taken
+        over the `secs` in which both are in their steady state."""
+        load, load_secs = None, sc["secs"] + 4 + GOP_SECS
+        if sc["clients"] and (sc["rate"] or not sc["viewers"]):
+            load = self.start_load(sc, streams, load_secs)
         # Join at a random point of the source's 2 s keyframe interval: the frames a
         # new viewer gets first, and with them the join time, depend on it.
         time.sleep(1 + random.uniform(0, GOP_SECS))
-        viewers = self.start_viewers(sc, urls, sc["secs"] + 4)
+        viewers = self.start_viewers(sc, urls, load_secs)
         time.sleep(2)
+        if sc["clients"] and not load:
+            load = self.start_load(sc, streams, sc["secs"] + 1)
+            time.sleep(0.5)
         before = Usage(server.pid)
         time.sleep(sc["secs"])
         result = {"server": Usage(server.pid).since(before)}

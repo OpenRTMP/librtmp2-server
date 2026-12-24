@@ -48,8 +48,9 @@ GitHub-hosted runner and compares every run with the last release and the last
 `.github/workflows/stats-benchmarks.yml` compares two builds with
 [`scripts/stats_bench.py`](../scripts/stats_bench.py). It runs by hand
 (*Actions → Stats benchmarks → Run workflow*, with the two refs to compare) and
-on pull requests that change the benchmark itself, and publishes nothing: the
-tables are in the job summary, the raw data in the artifacts.
+on pull requests that change the benchmark itself (without the soak tests), and
+publishes nothing: the tables are in the job summary, the raw data in the
+artifacts.
 
 | Suite | Contents |
 |---|---|
