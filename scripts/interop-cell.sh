@@ -219,8 +219,10 @@ EOF
         if [[ -e /tmp/.X11-unix/X99 ]]; then break; fi
         sleep 0.1
     done
-    env HOME="$home" DISPLAY=:99 obs --startstreaming --disable-shutdown-check \
-        --profile interop --collection Interop --scene Scene --minimize-to-tray \
+    # OBS prefers XDG_CONFIG_HOME over HOME, and GitHub runners set it.
+    env HOME="$home" XDG_CONFIG_HOME="$home/.config" DISPLAY=:99 obs \
+        --startstreaming --disable-shutdown-check --profile interop \
+        --collection Interop --scene Scene --minimize-to-tray \
         >"$log" 2>&1 &
     SPAWN_PID=$!
     CHILD_PIDS+=("$SPAWN_PID")
@@ -272,6 +274,8 @@ run_publish() {
     else
         url=$(interop_url "$TRANSPORT" publish)
     fi
+    # OBS's TLS library may match a certificate only by DNS name, never by IP.
+    if [[ "$CLIENT" == obs ]]; then url=${url/127.0.0.1/localhost}; fi
     interop_log "$CLIENT publishes to $url"
     case "$CLIENT" in
         ffmpeg-pub) publish_ffmpeg "$url" "$ARTIFACTS/client.log" ;;
