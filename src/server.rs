@@ -1289,6 +1289,16 @@ fn stats_call_due(last: Option<(Instant, u64)>, generation: u64) -> bool {
     last.is_none_or(|(at, seen)| seen != generation || at.elapsed() >= STATS_FORWARD_INTERVAL)
 }
 
+/// What to remember after a stats update: the time only moves when the bridge
+/// took a sample. A rebase of another connection must not delay the next one.
+fn note_stats_call(last: &mut Option<(Instant, u64)>, sampled: bool, generation: u64) {
+    if sampled {
+        *last = Some((Instant::now(), generation));
+    } else if let Some((_, seen)) = last {
+        *seen = generation;
+    }
+}
+
 /// How often the poll loop forwards a connection's RTT to the bridge; matches
 /// the bridge's own once-per-second debounce.
 const RTT_FORWARD_INTERVAL: Duration = Duration::from_secs(1);
@@ -1772,7 +1782,7 @@ pub(crate) fn process_server_connections(
                         codec.clone_into(known);
                     }
                 }
-                rtmp_bridge.update_publisher_stats(
+                let sampled = rtmp_bridge.update_publisher_stats(
                     conn_id,
                     conn.media_bytes_received,
                     &entry.video_codec,
@@ -1785,7 +1795,7 @@ pub(crate) fn process_server_connections(
                         audio_channels: conn.detected_audio_channels,
                     },
                 );
-                entry.last_publisher_stats_call = Some((Instant::now(), generation));
+                note_stats_call(&mut entry.last_publisher_stats_call, sampled, generation);
             }
         }
 
@@ -1801,8 +1811,8 @@ pub(crate) fn process_server_connections(
             }
             let generation = rtmp_bridge.player_stats_generation();
             if stats_call_due(entry.last_stats_call, generation) {
-                rtmp_bridge.update_player_stats(conn_id, conn.media_bytes_sent);
-                entry.last_stats_call = Some((Instant::now(), generation));
+                let sampled = rtmp_bridge.update_player_stats(conn_id, conn.media_bytes_sent);
+                note_stats_call(&mut entry.last_stats_call, sampled, generation);
             }
         }
     }
@@ -3270,7 +3280,7 @@ mod tests {
         AUTH_COMPLETIONS_RX, ReadinessSource, ReadinessWaiter, STATS_FORWARD_INTERVAL, ServerApp,
         TrackedConn, any_negotiating, bind_rtmp_listener_set, bind_with_default_port,
         drain_auth_completions, drain_deleted_stream_roles, eviction_stream_id, ipv6_wildcard_for,
-        live_stream_ids_for_deleted_markers, newest_conn_id, player_release_due,
+        live_stream_ids_for_deleted_markers, newest_conn_id, note_stats_call, player_release_due,
         publisher_release_due, should_evict_idle_conn, stats_call_due,
         wait_for_readiness_or_timeout,
     };
@@ -3295,6 +3305,20 @@ mod tests {
         assert!(!stats_call_due(Some((now, 7)), 7));
         assert!(stats_call_due(Some((now, 6)), 7));
         assert!(stats_call_due(Some((now - STATS_FORWARD_INTERVAL, 7)), 7));
+    }
+
+    #[test]
+    fn a_skipped_stats_call_does_not_delay_the_next_sample() {
+        let sampled_at = Instant::now() - STATS_FORWARD_INTERVAL / 2;
+        let mut last = Some((sampled_at, 6));
+        note_stats_call(&mut last, false, 7);
+        assert_eq!(last, Some((sampled_at, 7)));
+        note_stats_call(&mut last, true, 7);
+        assert!(last.is_some_and(|(at, _)| at > sampled_at));
+
+        let mut never = None;
+        note_stats_call(&mut never, false, 7);
+        assert_eq!(never, None);
     }
 
     #[test]

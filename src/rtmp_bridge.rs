@@ -1154,6 +1154,7 @@ impl DbRtmpBridge {
     /// Update publisher stats (media bytes_in, bitrate, codec) in the DB.
     /// Calls within a second of the last update change nothing unless a rebase
     /// is pending, see [`Self::publisher_stats_generation`].
+    /// Returns whether it took a sample.
     pub fn update_publisher_stats(
         &self,
         conn: ConnId,
@@ -1161,13 +1162,13 @@ impl DbRtmpBridge {
         video_codec: &str,
         audio_codec: &str,
         metadata: PublisherStreamMetadata,
-    ) {
+    ) -> bool {
         let mut guard = self.conns.lock();
         let Some(cs) = guard.get_mut(&conn) else {
-            return;
+            return false;
         };
         let Some(ref mut pub_row) = cs.publisher else {
-            return;
+            return false;
         };
 
         let now = Instant::now();
@@ -1187,7 +1188,7 @@ impl DbRtmpBridge {
             drop(guard);
             // Stats-only write: must not touch `active` (TOCTOU vs release_publisher).
             self.db.queue_publisher_stats(&pub_id, &pub_row_clone);
-            return;
+            return true;
         }
 
         let elapsed_secs = cs
@@ -1199,7 +1200,7 @@ impl DbRtmpBridge {
 
         // Only flush to DB if at least 1 second has passed (rate-limit writes).
         if elapsed_secs < 1.0 && cs.publisher_last_stats_at.is_some() {
-            return;
+            return false;
         }
 
         let bitrate_kbps = if elapsed_secs > 0.0 {
@@ -1223,6 +1224,7 @@ impl DbRtmpBridge {
 
         // Stats-only write: must not touch `active` (TOCTOU vs release_publisher).
         self.db.queue_publisher_stats(&pub_id, &pub_row_clone);
+        true
     }
 
     /// Publisher counterpart of [`Self::player_stats_generation`], for
@@ -1241,13 +1243,14 @@ impl DbRtmpBridge {
     }
 
     /// Update player stats (media bytes_out, bitrate) in the DB.
-    pub fn update_player_stats(&self, conn: ConnId, media_bytes_sent: u64) {
+    /// Returns whether it took a sample.
+    pub fn update_player_stats(&self, conn: ConnId, media_bytes_sent: u64) -> bool {
         let mut guard = self.conns.lock();
         let Some(cs) = guard.get_mut(&conn) else {
-            return;
+            return false;
         };
         let Some(ref mut player_row) = cs.player else {
-            return;
+            return false;
         };
 
         let now = Instant::now();
@@ -1265,7 +1268,7 @@ impl DbRtmpBridge {
             drop(guard);
             // Stats-only write: must not touch `active` (TOCTOU vs release_player).
             self.db.queue_player_stats(&player_id, &row);
-            return;
+            return true;
         }
 
         let elapsed_secs = cs
@@ -1276,7 +1279,7 @@ impl DbRtmpBridge {
         let bytes_delta = session_bytes.saturating_sub(cs.player_bytes_at_last_stats);
 
         if elapsed_secs < 1.0 && cs.player_last_stats_at.is_some() {
-            return;
+            return false;
         }
 
         let bitrate_kbps = if elapsed_secs > 0.0 {
@@ -1296,6 +1299,7 @@ impl DbRtmpBridge {
 
         // Stats-only write: must not touch `active` (TOCTOU vs release_player).
         self.db.queue_player_stats(&player_id, &row);
+        true
     }
 
     /// Persist the latest measured client↔server RTT for this connection.

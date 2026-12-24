@@ -3292,30 +3292,31 @@ mod tests {
     fn stats_reads_neither_wait_for_a_writer_nor_see_its_open_transaction() {
         let (_dir, db) = stats_db();
         assert!(db.publisher_try_acquire(&live_publisher("a")));
-        let sessions = || {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
+        let db = &db;
+        // Around the batch: a reader blocked by it can only be joined once the
+        // batch has ended.
+        std::thread::scope(|scope| {
+            let sessions = || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                scope.spawn(move || {
                     let key = "st_a_key_with_sufficient_length_here";
                     assert!(matches!(db.stream_find_by_stats_key(key), DbLookup::Ok(_)));
                     assert!(matches!(db.stats_stream_get("a"), DbLookup::Ok(_)));
                     assert!(matches!(db.stats_stream_get("none"), DbLookup::Missing));
                     assert_eq!(db.stats_publishers("a").len(), 1);
-                    tx.send(db.stats_sessions(None).0.len()).unwrap();
+                    let _ = tx.send(db.stats_sessions(None).0.len());
                 });
-                // Before the scope ends, so a blocked reader fails the test
-                // instead of being waited for.
                 rx.recv_timeout(std::time::Duration::from_secs(10))
-            })
-        };
+            };
 
-        let (open, committed) = db.batch(|| {
-            assert!(db.publisher_try_acquire(&live_publisher("b")));
-            sessions()
+            let (open, committed) = db.batch(|| {
+                assert!(db.publisher_try_acquire(&live_publisher("b")));
+                sessions()
+            });
+            assert!(committed);
+            assert_eq!(open, Ok(1), "the uncommitted publisher must not show");
+            assert_eq!(sessions(), Ok(2));
         });
-        assert!(committed);
-        assert_eq!(open, Ok(1), "the uncommitted publisher must not show");
-        assert_eq!(sessions(), Ok(2));
     }
 
     #[test]

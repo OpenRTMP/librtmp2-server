@@ -68,7 +68,7 @@ machine can do. Offered and achieved request rates are both listed.
 To run it locally:
 
 ```bash
-cargo build --release --example stats_load
+cargo build --release --bins --example stats_load
 (cd ../librtmp2 && cargo build --release --example bench_relay)
 scripts/stats_bench.py --server before=/path/to/old --server after=target/release/librtmp2-server \
     --suite http --repeat 3

@@ -7,7 +7,7 @@ statistics requests with this repository's stats_load example. Builds are
 measured alternately within one run, so they share the same machine state.
 
 Requirements: ffmpeg, openssl (RTMPS scenarios),
-`cargo build --release --example stats_load` here and
+`cargo build --release --bins --example stats_load` here and
 `cargo build --release --example bench_relay` in a librtmp2 checkout.
 
 Example (compare two builds):
@@ -27,6 +27,7 @@ import random
 import re
 import resource
 import secrets
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -292,7 +293,7 @@ class Bench:
             path.write_text("\n".join(stream_urls) + "\n")
             cmd = [str(self.relay), "--url-list", str(path), "--players", str(count)]
             if sc["churn"]:
-                once = " ".join([*cmd, "--run-secs", "1", "--warmup-ms", "100"])
+                once = shlex.join([*cmd, "--run-secs", "1", "--warmup-ms", "100"])
                 cmd = ["bash", "-c", f"end=$((SECONDS+{secs:.0f})); "
                        f"while ((SECONDS<end)); do {once}; done"]
             else:
@@ -368,16 +369,19 @@ class Bench:
 
 def parse_viewers(outputs):
     """Sums bench_relay's reports: one per stream, and per round with `churn`."""
-    total = {"expected": 0, "playing": 0, "gbps": 0.0, "min_fps": None}
+    total = {"expected": 0, "playing": 0, "incomplete": 0, "gbps": 0.0, "min_fps": None}
     joins = []
     for out in outputs:
-        for played, count in re.findall(r"played=(\d+)/(\d+)", out):
+        for played, count, cut in re.findall(r"played=(\d+)/(\d+) incomplete=(\d+)", out):
             total["expected"] += int(count)
             total["playing"] += int(played)
+            total["incomplete"] += int(cut)
         joins += [tuple(map(float, j)) for j in
                   re.findall(r"first frame\): avg=([\d.]+) p50=[\d.]+ p95=([\d.]+) "
                              r"p99=([\d.]+) max=([\d.]+)", out)]
-        total["gbps"] += sum(map(float, re.findall(r"aggregate_gbps=([\d.]+)", out)))
+        # Rounds follow each other, streams run side by side.
+        rounds = [float(g) for g in re.findall(r"aggregate_gbps=([\d.]+)", out)]
+        total["gbps"] += statistics.mean(rounds or [0.0])
         for fps in map(float, re.findall(r"avg_fps_per_player=([\d.]+)", out)):
             total["min_fps"] = fps if total["min_fps"] is None else min(total["min_fps"], fps)
     if joins:
@@ -406,6 +410,7 @@ METRICS = [
     ("context switches/s", ("server", "ctx_switches_per_s"), "{:.0f}"),
     ("threads", ("server", "threads"), "{:.0f}"),
     ("viewers playing", ("viewers", "playing"), "{:.0f}"),
+    ("viewers cut off early", ("viewers", "incomplete"), "{:.0f}"),
     ("join avg ms", ("viewers", "join_ms", "avg"), "{:.2f}"),
     ("join p95 ms", ("viewers", "join_ms", "p95"), "{:.2f}"),
     ("join p99 ms", ("viewers", "join_ms", "p99"), "{:.2f}"),
