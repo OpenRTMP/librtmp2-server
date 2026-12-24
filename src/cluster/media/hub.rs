@@ -55,6 +55,9 @@ const SUBSCRIBE_TRANSIENT_MAX_ATTEMPTS: u8 = 6;
 /// per-peer queue bound. Without them a replay burst larger than the queue
 /// would be silently truncated while the refs stay.
 const SUBSCRIBE_REPLAY_SEND_RETRIES: u8 = 16;
+/// Delay between attempts to queue an Unsubscribe that a full peer control
+/// queue rejected, until the queue drains, the peer reconnects or shuts down.
+const UNSUBSCRIBE_SEND_RETRY_DELAY: Duration = Duration::from_millis(200);
 /// Bounded retries, and the delay between them, for the InitCache enqueue that
 /// registers an inbound Subscribe. The wire has no Subscribe ACK, so a
 /// registration dropped on momentary queue pressure is never retried by the
@@ -501,6 +504,10 @@ pub struct MediaHub {
     subs: SubscriptionTable,
     /// Subscriber-side refs for local viewers, with per-connection wire state.
     outbound: OutboundSubscriptions,
+    /// Unsubscribes rejected by a full peer queue, keyed by peer+app+stream
+    /// with the generation allocated when the last outbound ref was removed.
+    /// Retried in order; a new Subscribe must wait for the pending Unsubscribe.
+    pending_unsubs: Mutex<HashMap<(NodeId, String, String), u64>>,
     cache: InitCacheStore,
     timelines: Mutex<HashMap<(String, String), TimelineRemapper>>,
     inject: Arc<InjectQueue>,
@@ -559,6 +566,7 @@ impl MediaHub {
             subscribe_lock: Mutex::new(()),
             subs: SubscriptionTable::new(),
             outbound: OutboundSubscriptions::new(),
+            pending_unsubs: Mutex::new(HashMap::new()),
             cache: InitCacheStore::new(),
             timelines: Mutex::new(HashMap::new()),
             inject,
@@ -640,6 +648,9 @@ impl MediaHub {
         }
         self.subs.clear_peer(peer_id);
         self.outbound.clear_peer(peer_id);
+        self.pending_unsubs
+            .lock()
+            .retain(|(owner, _, _), _| *owner != peer_id);
         self.transient_sub_retries
             .lock()
             .retain(|(owner, _, _), _| *owner != peer_id);
@@ -1474,7 +1485,11 @@ impl MediaHub {
             return;
         };
         // A fresh connection carries no wire subscriptions: whatever was
-        // enqueued on the previous one is gone.
+        // enqueued on the previous one is gone, including pending Unsubscribe
+        // retries for refs already removed before the swap.
+        self.pending_unsubs
+            .lock()
+            .retain(|(owner, _, _), _| *owner != peer_id);
         self.outbound.clear_wired(peer_id);
         for (app, stream) in self.outbound.streams_for_peer(peer_id) {
             // Ownership may have moved to this node while the outbound ref
@@ -1569,6 +1584,17 @@ impl MediaHub {
             // clear fan-out state. Keep the ref for the manager to release.
             return true;
         }
+        if self
+            .pending_unsubs
+            .lock()
+            .contains_key(&Self::sub_key(peer_id, app, stream))
+        {
+            // The last Unsubscribe was rejected before reaching the owner, so
+            // the old wire subscription is still live there. The pending retry
+            // will queue the Unsubscribe and then a fresh Subscribe for this
+            // ref, keeping the owner's per-connection refcount balanced.
+            return true;
+        }
         let ok = peer.try_send(self.subscribe_message(peer_id, app, stream, epoch));
         if ok.is_err() {
             // Sole first-subscriber: roll back so a later player retries.
@@ -1598,36 +1624,154 @@ impl MediaHub {
         // Unsubscribe (the owner would keep a phantom subscription). No `.await`
         // is held across the guard.
         let _guard = self.subscribe_lock.lock();
+        let wired = self.outbound.is_wired(peer_id, app, stream);
         // Release only this session's outbound ref; the peer's own inbound ref
         // for the same key is owner-side fan-out state and must stay.
         if !self.outbound.remove(owner, peer_id, app, stream) {
             return;
         }
-        self.finish_unsubscribe(peer_id, app, stream);
+        self.finish_unsubscribe(peer_id, app, stream, wired);
     }
 
     /// Drop every local ref for this key (owner moved to another node).
     pub async fn unsubscribe_remote_all(&self, peer_id: NodeId, app: &str, stream: &str) {
         let _guard = self.subscribe_lock.lock();
+        let wired = self.outbound.is_wired(peer_id, app, stream);
         if !self.outbound.remove_all(peer_id, app, stream) {
             return;
         }
-        self.finish_unsubscribe(peer_id, app, stream);
+        self.finish_unsubscribe(peer_id, app, stream, wired);
     }
 
-    fn finish_unsubscribe(&self, peer_id: NodeId, app: &str, stream: &str) {
-        self.bump_sub_gen(peer_id, app, stream);
+    fn finish_unsubscribe(&self, peer_id: NodeId, app: &str, stream: &str, was_wired: bool) {
+        let generation = self.bump_sub_gen(peer_id, app, stream);
         self.subscribe_nacks
             .lock()
             .remove(&(peer_id, app.to_string(), stream.to_string()));
         self.transient_sub_retries
             .lock()
             .remove(&Self::sub_key(peer_id, app, stream));
-        if let Some(peer) = self.peers.lock().get(&peer_id) {
-            let _ = peer.try_send(MediaMessage::Unsubscribe {
+        let key = Self::sub_key(peer_id, app, stream);
+        let Some(peer) = self
+            .peers
+            .lock()
+            .get(&peer_id)
+            .cloned()
+            .filter(|peer| !peer.is_closed())
+        else {
+            self.pending_unsubs.lock().remove(&key);
+            return;
+        };
+        if peer
+            .try_send(MediaMessage::Unsubscribe {
                 app: app.to_string(),
                 stream: stream.to_string(),
+            })
+            .is_ok()
+        {
+            self.pending_unsubs.lock().remove(&key);
+            return;
+        }
+        if !was_wired {
+            // The last ref never reached the wire (first Subscribe failed), so
+            // there is no owner-side refcount this Unsubscribe needs to clear.
+            return;
+        }
+        let previous = self.pending_unsubs.lock().insert(key, generation);
+        if previous != Some(generation) {
+            self.schedule_unsubscribe_retry_for(
+                peer_id,
+                app.to_string(),
+                stream.to_string(),
+                generation,
+            );
+        }
+    }
+
+    fn schedule_unsubscribe_retry_for(
+        &self,
+        peer_id: NodeId,
+        app: String,
+        stream: String,
+        generation: u64,
+    ) {
+        if let Some(hub) = self.self_weak.get().and_then(std::sync::Weak::upgrade) {
+            tokio::spawn(async move {
+                hub.run_unsubscribe_retry(peer_id, app, stream, generation)
+                    .await;
             });
+        }
+    }
+
+    /// Deliver a rejected Unsubscribe once the peer queue has room, then send
+    /// the Subscribe a local ref added while it was pending. Holds the
+    /// subscribe lock around each send attempt so a new ref cannot overtake
+    /// the Unsubscribe on the same connection.
+    async fn run_unsubscribe_retry(
+        self: Arc<Self>,
+        peer_id: NodeId,
+        app: String,
+        stream: String,
+        generation: u64,
+    ) {
+        let key = Self::sub_key(peer_id, &app, &stream);
+        loop {
+            if self.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            let need_retry = {
+                let _guard = self.subscribe_lock.lock();
+                if self.pending_unsubs.lock().get(&key) != Some(&generation) {
+                    return;
+                }
+                let Some(peer) = self
+                    .peers
+                    .lock()
+                    .get(&peer_id)
+                    .cloned()
+                    .filter(|peer| !peer.is_closed())
+                else {
+                    self.pending_unsubs.lock().remove(&key);
+                    return;
+                };
+                if peer
+                    .try_send(MediaMessage::Unsubscribe {
+                        app: app.clone(),
+                        stream: stream.clone(),
+                    })
+                    .is_err()
+                {
+                    true
+                } else {
+                    self.pending_unsubs.lock().remove(&key);
+                    if self.outbound.has(peer_id, &app, &stream) {
+                        let generation = match self.sub_gen(peer_id, &app, &stream) {
+                            0 => self.bump_sub_gen(peer_id, &app, &stream),
+                            generation => generation,
+                        };
+                        let epoch = self.ownership.epoch_of(&app, &stream).unwrap_or(0);
+                        if peer
+                            .try_send(self.subscribe_message(peer_id, &app, &stream, epoch))
+                            .is_ok()
+                        {
+                            self.outbound.set_wired(peer_id, &app, &stream, true);
+                        } else {
+                            self.schedule_subscribe_retry_for(
+                                peer_id,
+                                app.clone(),
+                                stream.clone(),
+                                generation,
+                                SUBSCRIBE_REPLAY_SEND_RETRIES,
+                                UNSUBSCRIBE_SEND_RETRY_DELAY,
+                            );
+                        }
+                    }
+                    false
+                }
+            };
+            if need_retry {
+                tokio::time::sleep(UNSUBSCRIBE_SEND_RETRY_DELAY).await;
+            }
         }
     }
 
@@ -3489,6 +3633,98 @@ mod tests {
 
     /// A fresh-connection replay larger than the per-peer queue bound must not
     /// be silently truncated: rejected control sends are retried.
+    #[tokio::test]
+    async fn queue_full_unsubscribe_is_retried_and_not_lost() {
+        let n = node(1);
+        n.hub.set_media_max_messages_for_test(1);
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().to_string()
+        };
+        assert!(
+            n.hub
+                .subscribe_remote(&dead, 2, "live", "s", 0, "viewer")
+                .await
+        );
+        let peer = n.hub.peers.lock().get(&2).cloned().unwrap();
+        assert!(
+            peer.try_send(MediaMessage::AuthOk).is_err(),
+            "the one-slot queue must be full before the unsubscribe"
+        );
+
+        n.hub.unsubscribe_remote("viewer", 2, "live", "s").await;
+        // Drain the queued Subscribe to simulate the writer making room.
+        let drained = peer.drain_queue_for_test();
+        assert!(
+            matches!(drained.as_slice(), [MediaMessage::Subscribe { .. }]),
+            "expected only the initial Subscribe, got {drained:?}"
+        );
+
+        let mut saw_unsubscribe = false;
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if peer
+                .drain_queue_for_test()
+                .iter()
+                .any(|msg| matches!(msg, MediaMessage::Unsubscribe { .. }))
+            {
+                saw_unsubscribe = true;
+                break;
+            }
+        }
+        assert!(
+            saw_unsubscribe,
+            "a rejected Unsubscribe must be retried once the queue has room"
+        );
+        n.hub.shutdown();
+    }
+
+    #[tokio::test]
+    async fn pending_unsubscribe_precedes_a_new_subscribe_on_the_wire() {
+        let n = node(1);
+        n.hub.set_media_max_messages_for_test(1);
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().to_string()
+        };
+        assert!(
+            n.hub
+                .subscribe_remote(&dead, 2, "live", "s", 0, "viewer-a")
+                .await
+        );
+        let peer = n.hub.peers.lock().get(&2).cloned().unwrap();
+        n.hub.unsubscribe_remote("viewer-a", 2, "live", "s").await;
+        let drained = peer.drain_queue_for_test();
+        assert!(
+            matches!(drained.as_slice(), [MediaMessage::Subscribe { .. }]),
+            "expected the initial Subscribe, got {drained:?}"
+        );
+
+        // A new viewer arrives while the rejected Unsubscribe is pending. It
+        // must not jump ahead of the Unsubscribe on the owner's connection.
+        assert!(
+            n.hub
+                .subscribe_remote(&dead, 2, "live", "s", 0, "viewer-b")
+                .await
+        );
+        let mut seen = Vec::new();
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            seen.extend(peer.drain_queue_for_test());
+            if seen.len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            2,
+            "expected Unsubscribe then Subscribe, got {seen:?}"
+        );
+        assert!(matches!(seen[0], MediaMessage::Unsubscribe { .. }));
+        assert!(matches!(seen[1], MediaMessage::Subscribe { .. }));
+        n.hub.shutdown();
+    }
+
     #[tokio::test]
     async fn fresh_peer_replay_retries_instead_of_dropping_past_the_queue_bound() {
         let n = node(1);
