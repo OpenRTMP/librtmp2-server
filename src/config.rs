@@ -299,6 +299,14 @@ fn parse_rate_limit_count(val: &str, max: usize, key: &str) -> Option<usize> {
     }
 }
 
+/// Like [`parse_rate_limit_count`], but `off` removes the limit.
+fn parse_stats_rate_limit(val: &str, key: &str) -> Option<usize> {
+    if val.eq_ignore_ascii_case("off") {
+        return Some(crate::rate_limit::RATE_LIMIT_OFF);
+    }
+    parse_rate_limit_count(val, 10_000, key)
+}
+
 fn parse_max_body_bytes(val: &str) -> usize {
     match val.parse::<usize>() {
         Ok(v) => v.clamp(1024, 16 * 1024 * 1024),
@@ -387,7 +395,7 @@ fn apply_kv(config: &mut ServerConfig, key: &str, val: &str) {
             }
         }
         "HTTP_RATE_LIMIT_STATS" => {
-            if let Some(v) = parse_rate_limit_count(val, 10_000, "HTTP_RATE_LIMIT_STATS") {
+            if let Some(v) = parse_stats_rate_limit(val, "HTTP_RATE_LIMIT_STATS") {
                 config.http_rate_limit_stats = v;
             }
         }
@@ -563,7 +571,7 @@ where
 
     if let Some(v) = get("LRTMP2_HTTP_RATE_LIMIT_STATS")
         && !v.is_empty()
-        && let Some(count) = parse_rate_limit_count(&v, 10_000, "LRTMP2_HTTP_RATE_LIMIT_STATS")
+        && let Some(count) = parse_stats_rate_limit(&v, "LRTMP2_HTTP_RATE_LIMIT_STATS")
     {
         config.http_rate_limit_stats = count;
     }
@@ -617,6 +625,17 @@ where
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn only_the_stats_rate_limit_can_be_turned_off() {
+        let off = crate::rate_limit::RATE_LIMIT_OFF;
+        let mut config = ServerConfig::default();
+        apply_kv(&mut config, "HTTP_RATE_LIMIT_STATS", "Off");
+        apply_kv(&mut config, "HTTP_RATE_LIMIT_API", "off");
+        assert_eq!(config.http_rate_limit_stats, off);
+        assert_eq!(config.http_rate_limit_api, 120);
+        assert_eq!(parse_stats_rate_limit("500", "k"), Some(500));
+    }
 
     #[test]
     fn defaults() {

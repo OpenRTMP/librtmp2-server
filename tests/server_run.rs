@@ -2,14 +2,17 @@
 //! HTTP API, sharded RTMP poll loops, auth worker, stats flushing, media
 //! outputs and shutdown.
 
+use std::io::Write;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use librtmp2::client::Client;
 use librtmp2::types::{ErrorCode, Frame, FrameType, VideoCodec};
 use librtmp2_server::config::ServerConfig;
+use librtmp2_server::rate_limit::RATE_LIMIT_OFF;
 use librtmp2_server::server::ServerApp;
 use serial_test::serial;
 use tokio::sync::oneshot;
@@ -35,9 +38,23 @@ struct RunningServer {
 }
 
 impl RunningServer {
+    fn start(dir: &Path, http_port: u16, rtmp_port: u16, config_file: Option<&Path>) -> Self {
+        Self::start_with_config(
+            dir,
+            http_port,
+            rtmp_port,
+            ServerConfig {
+                config_file: config_file
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
+        )
+    }
+
     /// Starts `ServerApp::run_until` on its own runtime and waits until the
     /// HTTP API answers.
-    fn start(dir: &Path, http_port: u16, rtmp_port: u16, config_file: Option<&Path>) -> Self {
+    fn start_with_config(dir: &Path, http_port: u16, rtmp_port: u16, config: ServerConfig) -> Self {
         // SAFETY: the tests in this file are serial and nothing else in this
         // process reads these variables concurrently.
         unsafe {
@@ -47,10 +64,7 @@ impl RunningServer {
         let config = ServerConfig {
             http_bind: format!("127.0.0.1:{http_port}"),
             rtmp_bind: format!("127.0.0.1:{rtmp_port}"),
-            config_file: config_file
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            ..Default::default()
+            ..config
         };
         let app = ServerApp::create(config).expect("create server app");
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -87,6 +101,10 @@ impl RunningServer {
     }
 
     fn create_stream(&self, id: &str) {
+        self.create_stream_with_keys(id, PUB_KEY, PLAY_KEY, STATS_KEY);
+    }
+
+    fn create_stream_with_keys(&self, id: &str, publish: &str, play: &str, stats: &str) {
         let resp = reqwest::blocking::Client::new()
             .post(format!("{}/api/v1/streams", self.http_base))
             .header("Authorization", format!("Bearer {API_TOKEN}"))
@@ -94,9 +112,9 @@ impl RunningServer {
                 "id": id,
                 "name": "Run Stream",
                 "app": "live",
-                "publish_key": PUB_KEY,
-                "play_key": PLAY_KEY,
-                "stats_key": STATS_KEY,
+                "publish_key": publish,
+                "play_key": play,
+                "stats_key": stats,
             }))
             .send()
             .expect("create stream");
@@ -351,6 +369,194 @@ fn run_with_shards_relays_across_shards() {
 
     let frames = result.expect("publish/play across shards");
     assert!(frames > 0, "players should receive relayed frames");
+    server.stop().expect("run_until returns Ok after shutdown");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Publishes to `id` over `url` with two steady viewers and one that keeps
+/// reconnecting, until `stop`. Returns the number of frames sent.
+fn stream_until(stop: &AtomicBool, url: &str, id: &str) -> Result<usize, ErrorCode> {
+    let connect = |key: String| {
+        let mut client = Client::new();
+        client.set_tls_client_config(None, true);
+        client.connect(&format!("{url}/live/{key}"))?;
+        Ok::<_, ErrorCode>(client)
+    };
+    let mut publisher = connect(format!("pub_{id}_key_with_sufficient_length_here"))?;
+    publisher.publish()?;
+    let play_key = format!("play_{id}_key_with_sufficient_length_here");
+    let mut viewers = Vec::new();
+    for _ in 0..2 {
+        let mut viewer = connect(play_key.clone())?;
+        viewer.on_frame_cb = Some(on_player_frame);
+        viewer.play()?;
+        viewers.push(viewer);
+    }
+    let mut timestamp = 0;
+    while !stop.load(Ordering::SeqCst) {
+        let mut visitor = connect(play_key.clone())?;
+        visitor.play()?;
+        for _ in 0..10 {
+            send_keyframe(&mut publisher, timestamp)?;
+            timestamp += 40;
+            for viewer in &mut viewers {
+                viewer.poll(2)?;
+            }
+        }
+    }
+    Ok(timestamp as usize / 40)
+}
+
+/// Polls all three statistics formats of `id` until `stop` and checks that
+/// every answer is complete and that the byte counter never runs backwards.
+fn poll_stats_until(stop: &AtomicBool, server: &RunningServer, id: &str) -> usize {
+    let client = reqwest::blocking::Client::new();
+    let key = format!("st_{id}_key_with_sufficient_length_here");
+    let get = |path: String| {
+        let resp = client
+            .get(format!("{}{path}", server.http_base))
+            .header("Authorization", format!("Bearer {API_TOKEN}"))
+            .send()
+            .expect("stats answer");
+        assert_eq!(resp.status(), 200);
+        resp.text().expect("stats body")
+    };
+    let mut rounds = 0;
+    let mut last_bytes = 0;
+    while !stop.load(Ordering::SeqCst) {
+        for path in [
+            format!("/api/v1/streams/{id}/stats"),
+            format!("/stats?key={key}"),
+        ] {
+            let json: serde_json::Value = serde_json::from_str(&get(path)).expect("stats json");
+            let publisher = json["streams"].get(0).unwrap_or(&json);
+            if let Some(summary) = json.get("summary") {
+                let players = json["players"].as_array().unwrap().len();
+                assert_eq!(summary["publishers"], 1);
+                assert_eq!(summary["players"], players);
+                assert_eq!(summary["total_clients"], players + 1);
+            }
+            let bytes = publisher["bytes_in"].as_u64().expect("bytes_in");
+            assert!(
+                bytes >= last_bytes,
+                "bytes_in fell from {last_bytes} to {bytes}"
+            );
+            last_bytes = bytes;
+        }
+        let xml = get(format!("/stats-nginx?key={key}"));
+        assert!(
+            xml.contains("<publishing/>") && xml.ends_with("</rtmp>\n"),
+            "{xml}"
+        );
+        rounds += 1;
+    }
+    rounds
+}
+
+#[test]
+#[serial]
+fn stats_stay_correct_while_streams_and_clients_come_and_go() {
+    let dir = temp_dir("stats");
+    let certs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cluster-tls");
+    let cert = |name: &str| certs.join(name).to_string_lossy().into_owned();
+    let config = ServerConfig {
+        tls_enabled: true,
+        tls_cert_file: cert("node1.pem"),
+        tls_key_file: cert("node1.key"),
+        rtmps_bind: "127.0.0.1:19789".to_string(),
+        http_rate_limit_stats: RATE_LIMIT_OFF,
+        http_rate_limit_api: 1_000_000,
+        ..Default::default()
+    };
+    let server = RunningServer::start_with_config(&dir, 19787, 19788, config);
+    let add = |id: &str| {
+        let key = |kind: &str| format!("{kind}_{id}_key_with_sufficient_length_here");
+        server.create_stream_with_keys(id, &key("pub"), &key("play"), &key("st"));
+    };
+    let streams = [
+        ("plain", "rtmp://127.0.0.1:19788"),
+        ("secure", "rtmps://127.0.0.1:19789"),
+    ];
+    for (id, _) in streams {
+        add(id);
+    }
+    PLAYER_FRAMES.store(0, Ordering::SeqCst);
+
+    let stop = AtomicBool::new(false);
+    let stop_polling = AtomicBool::new(false);
+    let live = |id: &str| {
+        let stats = server.stats(id);
+        stats["streams"][0]["bitrate_kbps"].as_f64() > Some(0.0)
+    };
+    thread::scope(|scope| {
+        // The scope waits for its threads, also when a check below fails.
+        let _stop_on_failure = (StopOnDrop(&stop), StopOnDrop(&stop_polling));
+        let publishers = streams.map(|(id, url)| {
+            let stop = &stop;
+            scope.spawn(move || stream_until(stop, url, id))
+        });
+        for (id, _) in streams {
+            wait_for("a measured bitrate", || live(id));
+        }
+
+        let pollers: Vec<_> = (0..8)
+            .map(|n| {
+                let (stop, server) = (&stop_polling, &server);
+                scope.spawn(move || poll_stats_until(stop, server, streams[n % 2].0))
+            })
+            .collect();
+        // Clients that never finish their request, and ones that leave without
+        // reading the answer; and streams that are added and removed.
+        let mut unfinished = Vec::new();
+        for n in 0..15 {
+            let address = server.http_base.trim_start_matches("http://");
+            let mut slow = TcpStream::connect(address).unwrap();
+            slow.write_all(b"GET /stats?key=").unwrap();
+            unfinished.push(slow);
+            let mut aborted = TcpStream::connect(address).unwrap();
+            let key = "st_plain_key_with_sufficient_length_here";
+            write!(
+                aborted,
+                "GET /stats-nginx?key={key} HTTP/1.1\r\nHost: x\r\n\r\n"
+            )
+            .unwrap();
+            drop(aborted);
+            let id = format!("extra{n}");
+            add(&id);
+            assert_eq!(server.stats(&id)["summary"]["total_clients"], 0);
+            assert_eq!(server.delete_stream(&id), 200);
+        }
+        stop_polling.store(true, Ordering::SeqCst);
+        for poller in pollers {
+            assert!(poller.join().unwrap() > 0, "every client got answers");
+        }
+        stop.store(true, Ordering::SeqCst);
+        for publisher in publishers {
+            let sent = publisher
+                .join()
+                .unwrap()
+                .expect("no RTMP client was dropped");
+            assert!(sent > 0);
+        }
+    });
+    assert!(
+        PLAYER_FRAMES.load(Ordering::SeqCst) > 0,
+        "viewers got frames"
+    );
+
+    for (id, _) in streams {
+        wait_for("the sessions to end", || {
+            server.stats(id)["summary"]["total_clients"] == 0
+        });
+    }
     server.stop().expect("run_until returns Ok after shutdown");
     let _ = std::fs::remove_dir_all(&dir);
 }

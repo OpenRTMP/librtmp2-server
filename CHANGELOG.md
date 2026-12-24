@@ -13,6 +13,27 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- `HTTP_RATE_LIMIT_STATS=off` (`LRTMP2_HTTP_RATE_LIMIT_STATS=off`) removes the
+  request limit of the public statistics endpoints, for dashboards and
+  monitoring that poll often. The default stays at 30 requests per window.
+- `scripts/stats_bench.py` and the *Stats benchmarks* workflow compare the
+  statistics endpoints and the streaming load of two builds, see
+  `docs/ci-benchmarks.md`.
+
+### Changed
+- Statistics requests read from their own read-only SQLite connections. They
+  no longer wait for each other, for publish/play authorization or for the
+  periodic statistics write, and no longer hold those up.
+- Public statistics of a live stream are answered at once. The fixed 50 ms
+  answer time stays for unknown keys and offline streams, where it hides
+  whether a key exists.
+- Statistics queries use an index over the live sessions of one stream, are
+  prepared once per connection, and are written to JSON and XML without
+  intermediate objects. The output is unchanged.
+- The cost of an HTTP rate-limit check no longer grows with the configured
+  limit.
+
 ### Fixed
 - Benchmarks: the sweep configures SRS in the syntax SRS 6 accepts. SRS
   exited at startup before, which also dropped LiveForge from the results

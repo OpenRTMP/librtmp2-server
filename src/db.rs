@@ -24,6 +24,58 @@ fn on_disk_db_open_flags() -> OpenFlags {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
 }
 
+/// Read-only connections for [`Db::read`]. A WAL reader sees the last committed
+/// state and neither waits for the writer nor blocks it, so statistics requests
+/// stay off the connection that publish/play authorization needs.
+///
+/// A connection is taken for one synchronous read and put back, so there are
+/// never more of them than threads reading at the same time.
+struct Readers {
+    /// The path [`Db::open`] was called with; `None` for a database without a
+    /// file, which other connections cannot open.
+    path: Option<String>,
+    idle: Mutex<Vec<Connection>>,
+}
+
+impl Readers {
+    fn connect(path: &str) -> rusqlite::Result<Connection> {
+        let flags = on_disk_db_open_flags() - OpenFlags::SQLITE_OPEN_CREATE;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(std::time::Duration::from_millis(1000))?;
+        // The queries touch a handful of pages, so the default 2 MiB page cache
+        // per connection would only cost memory.
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-256;")?;
+        Ok(conn)
+    }
+
+    /// Runs `f` in one read transaction. `None` when there is no file to open
+    /// or the read failed; "no rows" is an answer, not a failure.
+    fn read<R>(
+        &self,
+        f: impl Fn(&Connection) -> rusqlite::Result<R>,
+    ) -> Option<rusqlite::Result<R>> {
+        let path = self.path.as_deref()?;
+        let idle = self.idle.lock().pop();
+        let result = idle
+            .map_or_else(|| Self::connect(path), Ok)
+            .and_then(|conn| {
+                let result = conn.unchecked_transaction().and_then(|tx| f(&tx));
+                if let Err(e) = &result
+                    && *e != rusqlite::Error::QueryReturnedNoRows
+                {
+                    return result.map(Ok);
+                }
+                self.idle.lock().push(conn);
+                Ok(result)
+            });
+        result
+            .inspect_err(|e| {
+                crate::log_debug!("read-only query failed, using the main connection: {e}");
+            })
+            .ok()
+    }
+}
+
 /// A transaction on the shared connection -- or, when a [`Db::batch`]
 /// transaction is already open on it, a savepoint nested inside that one,
 /// so the operation can still be rolled back on its own without aborting
@@ -97,6 +149,9 @@ impl Drop for DbTx<'_> {
 }
 
 pub struct Db {
+    /// Declared before `conn` so the readers close first and the last close,
+    /// which checkpoints the WAL, stays with the main connection.
+    readers: Readers,
     /// Re-entrant so that [`Db::batch`] can hold the connection for a whole
     /// group of operations while each operation still locks it as usual on
     /// the same thread. Every other thread still gets exclusive access.
@@ -415,8 +470,10 @@ CREATE TABLE IF NOT EXISTS stats_samples (
 CREATE INDEX IF NOT EXISTS idx_pub_stream ON publishers(stream_id);
 CREATE INDEX IF NOT EXISTS idx_player_stream ON players(stream_id);
 CREATE INDEX IF NOT EXISTS idx_stats_stream ON stats_samples(stream_id);
-CREATE INDEX IF NOT EXISTS idx_pub_active ON publishers(active);
-CREATE INDEX IF NOT EXISTS idx_player_active ON players(active);
+DROP INDEX IF EXISTS idx_pub_active;
+DROP INDEX IF EXISTS idx_player_active;
+CREATE INDEX IF NOT EXISTS idx_pub_live ON publishers(stream_id) WHERE active=1;
+CREATE INDEX IF NOT EXISTS idx_player_live ON players(stream_id) WHERE active=1;
 CREATE TABLE IF NOT EXISTS stream_viewers (
   id TEXT PRIMARY KEY,
   stream_id TEXT NOT NULL REFERENCES streams(id) ON DELETE CASCADE,
@@ -628,7 +685,12 @@ impl Db {
         // literal text carries.
         restrict_db_file_permissions(conn.path());
         crate::log_info!("Database opened: {path}");
+        let readers = Readers {
+            path: on_disk_db_path(conn.path()).map(|_| path.to_string()),
+            idle: Mutex::new(Vec::new()),
+        };
         Ok(Db {
+            readers,
             conn: ReentrantMutex::new(conn),
             active_player_counts: Mutex::new(HashMap::new()),
             unpersisted_player_counts: Mutex::new(HashMap::new()),
@@ -638,6 +700,17 @@ impl Db {
             #[cfg(test)]
             fail_next_batch_commit: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Runs `f` on a read-only connection, inside one transaction so all its
+    /// queries see the same committed state. Falls back to the main connection
+    /// for an in-memory database or when the read-only one fails.
+    ///
+    /// Not for code that must see its own uncommitted [`Self::batch`] writes.
+    fn read<R>(&self, f: impl Fn(&Connection) -> rusqlite::Result<R>) -> rusqlite::Result<R> {
+        self.readers
+            .read(&f)
+            .unwrap_or_else(|| f(&self.conn.lock()))
     }
 
     /// Decrements the in-memory active-session count for `viewer_id`,
@@ -1067,27 +1140,19 @@ impl Db {
         ))
     }
 
-    fn stream_find_by(&self, column: &str, key: &str) -> DbLookup<Stream> {
-        if !matches!(column, "publish_key" | "stats_key") {
-            crate::log_error!("stream_find_by: rejected disallowed column '{column}'");
-            return DbLookup::Failed;
-        }
+    pub fn stream_find_by_publish_key(&self, key: &str) -> DbLookup<Stream> {
         if !crate::keygen::is_valid_access_key(key) {
             return DbLookup::Missing;
         }
         let conn = self.conn.lock();
         map_optional(conn.query_row(
             &format!(
-                "SELECT {} FROM streams WHERE {column}=? AND enabled=1",
+                "SELECT {} FROM streams WHERE publish_key=? AND enabled=1",
                 Self::STREAM_COLS
             ),
             params![key],
             Self::load_stream_row,
         ))
-    }
-
-    pub fn stream_find_by_publish_key(&self, key: &str) -> DbLookup<Stream> {
-        self.stream_find_by("publish_key", key)
     }
 
     /// Like `stream_find_by_publish_key`, but does not filter on `enabled` —
@@ -1111,8 +1176,19 @@ impl Db {
     }
 
     pub fn stream_find_by_stats_key(&self, key: &str) -> DbLookup<Stream> {
-        self.stream_find_by("stats_key", key)
+        if !crate::keygen::is_valid_access_key(key) {
+            return DbLookup::Missing;
+        }
+        let sql = format!(
+            "SELECT {} FROM streams WHERE stats_key=? AND enabled=1",
+            Self::STREAM_COLS
+        );
+        map_optional(self.read(|conn| {
+            conn.prepare_cached(&sql)?
+                .query_row(params![key], Self::load_stream_row)
+        }))
     }
+
     /// Disable a stream and mark it as pending deletion, so new publish/play
     /// attempts are rejected while RTMP sessions drain and a crash before the
     /// delete finishes can be recovered on the next startup (see
@@ -1521,7 +1597,7 @@ impl Db {
     pub fn viewer_list_checked(&self, stream_id: &str) -> Result<Vec<StreamViewer>, String> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT {} FROM stream_viewers WHERE stream_id=? ORDER BY created_at",
                 Self::VIEWER_COLS
             ))
@@ -2661,45 +2737,64 @@ impl Db {
     /// treating an empty list as "no publisher". Never `Missing` — no rows
     /// is `Ok(vec![])`.
     pub fn publisher_list_checked(&self, stream_id: Option<&str>) -> DbLookup<Vec<Publisher>> {
-        let conn = self.conn.lock();
-        let sql = match stream_id {
-            Some(_) => format!(
-                "SELECT {} FROM publishers WHERE stream_id=? AND active=1",
-                Self::PUBLISHER_COLS
-            ),
-            None => format!(
-                "SELECT {} FROM publishers WHERE active=1",
-                Self::PUBLISHER_COLS
-            ),
-        };
-        let mut stmt = match conn.prepare(&sql) {
-            Ok(s) => s,
+        match Self::select_publishers(&self.conn.lock(), stream_id) {
+            Ok(publishers) => DbLookup::Ok(publishers),
             Err(e) => {
-                crate::log_error!("publisher_list_checked: prepare failed: {e}");
-                return DbLookup::Failed;
-            }
-        };
-        let rows = match stmt.query_map(
-            rusqlite::params_from_iter(stream_id),
-            Self::load_publisher_row,
-        ) {
-            Ok(rows) => rows,
-            Err(e) => {
-                crate::log_error!("publisher_list_checked: query failed: {e}");
-                return DbLookup::Failed;
-            }
-        };
-        let mut publishers = Vec::new();
-        for row in rows {
-            match row {
-                Ok(p) => publishers.push(p),
-                Err(e) => {
-                    crate::log_error!("publisher_list_checked: row decode failed: {e}");
-                    return DbLookup::Failed;
-                }
+                crate::log_error!("publisher_list_checked: {e}");
+                DbLookup::Failed
             }
         }
-        DbLookup::Ok(publishers)
+    }
+
+    fn select_publishers(
+        conn: &Connection,
+        stream_id: Option<&str>,
+    ) -> rusqlite::Result<Vec<Publisher>> {
+        let by_stream = stream_id.map_or("", |_| " AND stream_id=?");
+        conn.prepare_cached(&format!(
+            "SELECT {} FROM publishers WHERE active=1{by_stream}",
+            Self::PUBLISHER_COLS
+        ))?
+        .query_map(
+            rusqlite::params_from_iter(stream_id),
+            Self::load_publisher_row,
+        )?
+        .collect()
+    }
+
+    /// [`Self::stream_get`] for a statistics answer, without waiting for writers.
+    pub fn stats_stream_get(&self, id: &str) -> DbLookup<Stream> {
+        let sql = format!("SELECT {} FROM streams WHERE id=?", Self::STREAM_COLS);
+        map_optional(self.read(|conn| {
+            conn.prepare_cached(&sql)?
+                .query_row(params![id], Self::load_stream_row)
+        }))
+    }
+
+    /// Active publisher rows of one stream for a statistics answer, without
+    /// waiting for writers. Empty when the read fails, like
+    /// [`Self::publisher_list`].
+    pub fn stats_publishers(&self, stream_id: &str) -> Vec<Publisher> {
+        self.read(|conn| Self::select_publishers(conn, Some(stream_id)))
+            .unwrap_or_else(|e| {
+                crate::log_error!("stats_publishers: {e}");
+                Vec::new()
+            })
+    }
+
+    /// Active publisher and player rows, of one stream or of all, as of the
+    /// same moment. See [`Self::stats_publishers`].
+    pub fn stats_sessions(&self, stream_id: Option<&str>) -> (Vec<Publisher>, Vec<Player>) {
+        self.read(|conn| {
+            Ok((
+                Self::select_publishers(conn, stream_id)?,
+                Self::select_players(conn, stream_id)?,
+            ))
+        })
+        .unwrap_or_else(|e| {
+            crate::log_error!("stats_sessions: {e}");
+            (Vec::new(), Vec::new())
+        })
     }
 
     pub fn publisher_list_all(&self) -> Vec<Publisher> {
@@ -3046,39 +3141,21 @@ impl Db {
         "id,stream_id,viewer_id,app,stream_name,bytes_out,bitrate_kbps,rtt_ms,connected_at,active";
 
     pub fn player_list(&self, stream_id: Option<&str>) -> Vec<Player> {
-        let conn = self.conn.lock();
-        match stream_id {
-            Some(sid) => {
-                let mut stmt = match conn.prepare(&format!(
-                    "SELECT {} FROM players WHERE stream_id=? AND active=1",
-                    Self::PLAYER_COLS
-                )) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        crate::log_error!("player_list: prepare failed: {e}");
-                        return Vec::new();
-                    }
-                };
-                stmt.query_map(params![sid], Self::load_player_row)
-                    .map(|rows| rows.filter_map(|r| r.ok()).collect())
-                    .unwrap_or_default()
-            }
-            None => {
-                let mut stmt = match conn.prepare(&format!(
-                    "SELECT {} FROM players WHERE active=1",
-                    Self::PLAYER_COLS
-                )) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        crate::log_error!("player_list: prepare failed: {e}");
-                        return Vec::new();
-                    }
-                };
-                stmt.query_map([], Self::load_player_row)
-                    .map(|rows| rows.filter_map(|r| r.ok()).collect())
-                    .unwrap_or_default()
-            }
-        }
+        Self::select_players(&self.conn.lock(), stream_id).unwrap_or_else(|e| {
+            crate::log_error!("player_list: {e}");
+            Vec::new()
+        })
+    }
+
+    /// Skips rows that cannot be decoded.
+    fn select_players(conn: &Connection, stream_id: Option<&str>) -> rusqlite::Result<Vec<Player>> {
+        let by_stream = stream_id.map_or("", |_| " AND stream_id=?");
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {} FROM players WHERE active=1{by_stream}",
+            Self::PLAYER_COLS
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(stream_id), Self::load_player_row)?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     pub fn player_list_all(&self) -> Vec<Player> {
@@ -3181,6 +3258,113 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stats_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path().join("stats.db").to_str().unwrap()).unwrap();
+        for id in ["a", "b"] {
+            db.stream_add(&Stream {
+                id: id.to_string(),
+                name: id.to_string(),
+                app: "live".to_string(),
+                publish_key: format!("pub_{id}_key_with_sufficient_length_here"),
+                play_key: format!("play_{id}_key_with_sufficient_length_here"),
+                stats_key: format!("st_{id}_key_with_sufficient_length_here"),
+                enabled: true,
+                created_at: now_ts(),
+            })
+            .unwrap();
+        }
+        (dir, db)
+    }
+
+    fn live_publisher(stream_id: &str) -> Publisher {
+        Publisher {
+            id: format!("session_{stream_id}"),
+            stream_id: stream_id.to_string(),
+            active: true,
+            connected_at: now_ts(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stats_reads_neither_wait_for_a_writer_nor_see_its_open_transaction() {
+        let (_dir, db) = stats_db();
+        assert!(db.publisher_try_acquire(&live_publisher("a")));
+        let db = &db;
+        // Around the batch: a reader blocked by it can only be joined once the
+        // batch has ended.
+        std::thread::scope(|scope| {
+            let sessions = || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                scope.spawn(move || {
+                    let key = "st_a_key_with_sufficient_length_here";
+                    assert!(matches!(db.stream_find_by_stats_key(key), DbLookup::Ok(_)));
+                    assert!(matches!(db.stats_stream_get("a"), DbLookup::Ok(_)));
+                    assert!(matches!(db.stats_stream_get("none"), DbLookup::Missing));
+                    assert_eq!(db.stats_publishers("a").len(), 1);
+                    let _ = tx.send(db.stats_sessions(None).0.len());
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+            };
+
+            let (open, committed) = db.batch(|| {
+                assert!(db.publisher_try_acquire(&live_publisher("b")));
+                sessions()
+            });
+            assert!(committed);
+            assert_eq!(open, Ok(1), "the uncommitted publisher must not show");
+            assert_eq!(sessions(), Ok(2));
+        });
+    }
+
+    #[test]
+    fn stats_readers_are_reused_and_an_in_memory_database_does_without() {
+        let (_dir, db) = stats_db();
+        for _ in 0..50 {
+            assert!(db.stats_publishers("a").is_empty());
+            // "No rows" must not cost the connection either.
+            assert!(matches!(db.stats_stream_get("none"), DbLookup::Missing));
+        }
+        assert_eq!(db.readers.idle.lock().len(), 1);
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        db.stats_sessions(Some("a"));
+                    }
+                });
+            }
+        });
+        assert!(db.readers.idle.lock().len() <= 8);
+
+        let memory = Db::open(":memory:").unwrap();
+        assert!(matches!(memory.stats_stream_get("a"), DbLookup::Missing));
+        assert!(memory.readers.idle.lock().is_empty());
+    }
+
+    #[test]
+    fn stats_queries_only_visit_live_sessions_of_the_stream() {
+        let (_dir, db) = stats_db();
+        for (table, index) in [
+            ("publishers", "idx_pub_live"),
+            ("players", "idx_player_live"),
+        ] {
+            let plan: String = db.with_conn(|conn| {
+                conn.query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE active=1 AND stream_id=?"
+                    ),
+                    ["a"],
+                    |row| row.get(3),
+                )
+                .unwrap()
+            });
+            assert!(plan.contains(index), "{plan}");
+        }
+    }
 
     #[test]
     fn durable_commits_upgrade_synchronous_from_normal_to_full() {
