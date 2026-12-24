@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use parking_lot::Mutex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::ServerConfig;
-use crate::db::{Db, DbLookup, Stream, StreamViewer};
+use crate::db::{Db, DbLookup, Player, Publisher, Stream, StreamViewer};
 use crate::keygen::keygen_stream_key;
 use crate::rate_limit::{self, RateLimiter};
 use crate::rtmp_bridge::DbRtmpBridge;
@@ -300,12 +300,9 @@ fn public_stats_offline_response() -> Response {
     public_stats_text(StatusCode::OK, PUBLIC_STATS_OFFLINE_MSG)
 }
 
-fn public_stats_offline_nginx(db: &Db) -> Response {
-    xml_response(
-        StatusCode::OK,
-        // Scoped to a non-existent stream id so the shell matches a valid offline key.
-        build_nginx_xml(db, Some(""), true),
-    )
+/// The document a valid key gets while its stream has no session.
+fn public_stats_offline_nginx() -> Response {
+    xml_response(StatusCode::OK, build_nginx_xml(&[], &[], true))
 }
 
 /// XML 1.0 forbids most control characters; the rest of the five reserved
@@ -338,8 +335,7 @@ fn xml_escape(s: &str) -> String {
 /// uses (to preview auth status for bucket selection) — sharing one
 /// implementation keeps the two checks from drifting apart.
 fn bearer_ok(state: &AppState, headers: &HeaderMap) -> bool {
-    let token = state.api_token.read().clone();
-    rate_limit::bearer_authenticated(headers, &token)
+    rate_limit::bearer_authenticated(headers, &state.api_token.read())
 }
 
 fn stats_key_lookup(
@@ -358,6 +354,10 @@ fn stats_key_lookup(
 
 const STATS_MIN_RESPONSE: Duration = Duration::from_millis(50);
 
+/// Holds an offline or error answer back until [`STATS_MIN_RESPONSE`], so its
+/// timing does not tell an unknown key from a valid one whose stream is
+/// offline. Live answers are sent at once: their content already shows that
+/// the key is valid.
 async fn pace_public_stats(start: Instant, response: Response) -> Response {
     if let Some(remaining) = STATS_MIN_RESPONSE.checked_sub(start.elapsed()) {
         tokio::time::sleep(remaining).await;
@@ -476,90 +476,149 @@ fn create_viewer_row(
 
 // ---------- JSON stats builder ----------
 
-fn build_json_stats(db: &Db, stream_id: Option<&str>) -> Value {
-    let (pubs, players) = match stream_id {
-        Some(id) => (db.publisher_list(Some(id)), db.player_list(Some(id))),
-        None => (db.publisher_list_all(), db.player_list_all()),
-    };
+// Serialized directly instead of through `serde_json::Value`, which would
+// allocate a map per session. Fields are in alphabetical order, the order in
+// which `Value` writes them.
 
-    let now = now_ts();
-
-    let streams: Vec<Value> = pubs
-        .iter()
-        .map(|p| {
-            json!({
-                "id": p.stream_id,
-                "name": p.stream_name,
-                "app": p.app,
-                "uptime": (now - p.connected_at).max(0),
-                "bitrate_kbps": p.bitrate_kbps,
-                "rtt_ms": p.rtt_ms,
-                "bytes_in": p.bytes_in,
-                "video": {
-                    "codec": p.video_codec,
-                    "width": p.video_width,
-                    "height": p.video_height,
-                    "fps": p.fps,
-                },
-                "audio": { "codec": p.audio_codec },
-            })
-        })
-        .collect();
-
-    let players_json: Vec<Value> = players
-        .iter()
-        .map(|pl| {
-            json!({
-                "id": pl.id,
-                "stream_name": pl.stream_name,
-                "app": pl.app,
-                "uptime": (now - pl.connected_at).max(0),
-                "bitrate_kbps": pl.bitrate_kbps,
-                "rtt_ms": pl.rtt_ms,
-                "bytes_out": pl.bytes_out,
-            })
-        })
-        .collect();
-
-    json!({
-        "streams": streams,
-        "players": players_json,
-        "summary": {
-            "publishers": pubs.len(),
-            "players": players.len(),
-            "total_clients": pubs.len() + players.len(),
-        },
-    })
+#[derive(Serialize)]
+struct VideoStats<'a> {
+    codec: &'a str,
+    fps: f64,
+    height: u32,
+    width: u32,
 }
 
-/// Key-protected public stats: flat JSON while live; `None` when offline.
-fn build_public_json_stats(db: &Db, stream_id: &str) -> Option<Value> {
-    let pubs = db.publisher_list(Some(stream_id));
-    let p = pubs.first()?;
-    let now = now_ts();
+#[derive(Serialize)]
+struct AudioStats<'a> {
+    codec: &'a str,
+}
 
-    Some(json!({
-        "uptime": (now - p.connected_at).max(0),
-        "bitrate_kbps": p.bitrate_kbps,
-        "rtt_ms": p.rtt_ms,
-        "bytes_in": p.bytes_in,
-        "video": {
-            "codec": p.video_codec,
-            "width": p.video_width,
-            "height": p.video_height,
-            "fps": p.fps,
+/// Key-protected public stats: flat JSON without stream identifiers.
+#[derive(Serialize)]
+struct PublicStats<'a> {
+    audio: AudioStats<'a>,
+    bitrate_kbps: f64,
+    bytes_in: u64,
+    rtt_ms: f64,
+    uptime: i64,
+    video: VideoStats<'a>,
+}
+
+#[derive(Serialize)]
+struct PublisherStats<'a> {
+    app: &'a str,
+    audio: AudioStats<'a>,
+    bitrate_kbps: f64,
+    bytes_in: u64,
+    id: &'a str,
+    name: &'a str,
+    rtt_ms: f64,
+    uptime: i64,
+    video: VideoStats<'a>,
+}
+
+#[derive(Serialize)]
+struct PlayerStats<'a> {
+    app: &'a str,
+    bitrate_kbps: f64,
+    bytes_out: u64,
+    id: &'a str,
+    rtt_ms: f64,
+    stream_name: &'a str,
+    uptime: i64,
+}
+
+#[derive(Serialize)]
+struct StatsSummary {
+    players: usize,
+    publishers: usize,
+    total_clients: usize,
+}
+
+#[derive(Serialize)]
+struct FullStats<'a> {
+    players: Vec<PlayerStats<'a>>,
+    streams: Vec<PublisherStats<'a>>,
+    summary: StatsSummary,
+}
+
+fn video_stats(p: &Publisher) -> VideoStats<'_> {
+    VideoStats {
+        codec: &p.video_codec,
+        fps: p.fps,
+        height: p.video_height,
+        width: p.video_width,
+    }
+}
+
+fn full_stats<'a>(pubs: &'a [Publisher], players: &'a [Player]) -> FullStats<'a> {
+    let now = now_ts();
+    FullStats {
+        players: players
+            .iter()
+            .map(|pl| PlayerStats {
+                app: &pl.app,
+                bitrate_kbps: pl.bitrate_kbps,
+                bytes_out: pl.bytes_out,
+                id: &pl.id,
+                rtt_ms: pl.rtt_ms,
+                stream_name: &pl.stream_name,
+                uptime: (now - pl.connected_at).max(0),
+            })
+            .collect(),
+        streams: pubs
+            .iter()
+            .map(|p| PublisherStats {
+                app: &p.app,
+                audio: AudioStats {
+                    codec: &p.audio_codec,
+                },
+                bitrate_kbps: p.bitrate_kbps,
+                bytes_in: p.bytes_in,
+                id: &p.stream_id,
+                name: &p.stream_name,
+                rtt_ms: p.rtt_ms,
+                uptime: (now - p.connected_at).max(0),
+                video: video_stats(p),
+            })
+            .collect(),
+        summary: StatsSummary {
+            players: players.len(),
+            publishers: pubs.len(),
+            total_clients: pubs.len() + players.len(),
         },
-        "audio": { "codec": p.audio_codec },
-    }))
+    }
+}
+
+/// Full statistics of one stream, for Bearer-authenticated callers.
+fn stream_stats_response(db: &Db, stream_id: &str) -> Response {
+    let (pubs, players) = db.stats_sessions(Some(stream_id));
+    Json(full_stats(&pubs, &players)).into_response()
+}
+
+fn public_stats(p: &Publisher) -> PublicStats<'_> {
+    PublicStats {
+        audio: AudioStats {
+            codec: &p.audio_codec,
+        },
+        bitrate_kbps: p.bitrate_kbps,
+        bytes_in: p.bytes_in,
+        rtt_ms: p.rtt_ms,
+        uptime: (now_ts() - p.connected_at).max(0),
+        video: video_stats(p),
+    }
+}
+
+/// The public JSON answer while the stream is live; `None` when offline.
+fn public_stats_response(db: &Db, stream_id: &str) -> Option<Response> {
+    let pubs = db.stats_publishers(stream_id);
+    pubs.first().map(|p| Json(public_stats(p)).into_response())
 }
 
 // ---------- XML stats (nginx-rtmp compatible) ----------
 
-fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -> String {
-    let (pubs, players) = match stream_id {
-        Some(id) => (db.publisher_list(Some(id)), db.player_list(Some(id))),
-        None => (db.publisher_list_all(), db.player_list_all()),
-    };
+fn build_nginx_xml(pubs: &[Publisher], players: &[Player], redact_identifiers: bool) -> String {
+    use std::fmt::Write;
 
     let now = now_ts();
     let app_name = if redact_identifiers {
@@ -571,12 +630,13 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
             .unwrap_or("live")
     };
     let mut out = String::with_capacity(8192);
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <?xml-stylesheet type=\"text/xsl\" href=\"/stat.xsl\"?>\n<rtmp>\n  <server>\n\
          \x20\x20\x20\x20<application>\n      <name>{}</name>\n      <live>\n",
         xml_escape(app_name),
-    ));
+    );
 
     // nginx-rtmp represents a stream as one <stream> element per stream name,
     // with one <client> child per connected session (publisher and players
@@ -619,7 +679,7 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
 
     let mut groups: Vec<StreamGroup> = Vec::new();
 
-    for p in &pubs {
+    for p in pubs {
         let uptime_ms = (now - p.connected_at).max(0) * 1000;
         // librtmp2-server tracks one combined bitrate per publisher, not separate
         // audio/video bandwidth like nginx-rtmp does, so bw_video mirrors bw_in —
@@ -642,7 +702,8 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
         if !p.audio_codec.is_empty() {
             group.audio = Some((p.audio_codec.clone(), p.audio_sample_rate, p.audio_channels));
         }
-        group.clients.push_str(&format!(
+        let _ = write!(
+            group.clients,
             "          <client>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<time>{uptime_ms}</time>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<flashver>FMLE/3.0</flashver>\n\
@@ -652,10 +713,10 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<active>1</active>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<publisher>1</publisher>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20</client>\n",
-        ));
+        );
     }
 
-    for pl in &players {
+    for pl in players {
         let uptime_ms = (now - pl.connected_at).max(0) * 1000;
         let bw_out = (pl.bitrate_kbps * 1000.0) as i64;
         let stream_label = if redact_identifiers {
@@ -670,7 +731,8 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
         }
         group.bw_out += bw_out;
         group.bytes_out += pl.bytes_out;
-        group.clients.push_str(&format!(
+        let _ = write!(
+            group.clients,
             "          <client>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<time>{uptime_ms}</time>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<flashver>FMLE/3.0</flashver>\n\
@@ -680,11 +742,12 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<active>1</active>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<publisher>0</publisher>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20</client>\n",
-        ));
+        );
     }
 
     for g in &groups {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "        <stream>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20<name>{}</name>\n\
              \x20\x20\x20\x20\x20\x20\x20\x20<time>{}</time>\n\
@@ -701,7 +764,7 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
             g.bw_out,
             g.bytes_out,
             g.bw_in,
-        ));
+        );
 
         if g.publishing {
             out.push_str("        <publishing/>\n        <active/>\n");
@@ -717,7 +780,8 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
             out.push_str("          <meta>\n");
 
             if let Some((width, height, fps, codec)) = &g.video {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "            <video>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<width>{width}</width>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<height>{height}</height>\n\
@@ -727,20 +791,21 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<level>3.1</level>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20</video>\n",
                     xml_escape(codec),
-                ));
+                );
             } else {
                 out.push_str("            <video/>\n");
             }
 
             if let Some((codec, sample_rate, channels)) = &g.audio {
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "            <audio>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<codec>{}</codec>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<sample_rate>{sample_rate}</sample_rate>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<channels>{channels}</channels>\n\
                      \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20</audio>\n",
                     xml_escape(codec),
-                ));
+                );
             } else {
                 out.push_str("            <audio/>\n");
             }
@@ -752,10 +817,11 @@ fn build_nginx_xml(db: &Db, stream_id: Option<&str>, redact_identifiers: bool) -
         out.push_str("        </stream>\n");
     }
 
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "        <nclients>{}</nclients>\n      </live>\n    </application>\n  </server>\n</rtmp>\n",
         pubs.len() + players.len()
-    ));
+    );
 
     out
 }
@@ -808,15 +874,19 @@ async fn handle_stats_json(
         log_http_access("GET", "/stats", &peer, StatusCode::OK, "invalid stats key");
         return pace_public_stats(start, public_stats_offline_response()).await;
     };
-    let (response, detail) = match build_public_json_stats(&state.db, &s.id) {
-        Some(body) => (Json(body).into_response(), format!("stream='{}'", s.id)),
-        None => (
-            public_stats_offline_response(),
-            format!("stream='{}' offline", s.id),
-        ),
-    };
-    log_http_access("GET", "/stats", &peer, StatusCode::OK, &detail);
-    pace_public_stats(start, response).await
+    let live = public_stats_response(&state.db, &s.id);
+    let offline = if live.is_some() { "" } else { " offline" };
+    log_http_access(
+        "GET",
+        "/stats",
+        &peer,
+        StatusCode::OK,
+        &format!("stream='{}'{offline}", s.id),
+    );
+    match live {
+        Some(response) => response,
+        None => pace_public_stats(start, public_stats_offline_response()).await,
+    }
 }
 
 /// Dark-themed nginx-rtmp-compatible XSLT stylesheet for `/stats-nginx`. The
@@ -992,7 +1062,7 @@ async fn handle_stats_nginx(
             StatusCode::OK,
             "invalid stats key",
         );
-        return pace_public_stats(start, public_stats_offline_nginx(&state.db)).await;
+        return pace_public_stats(start, public_stats_offline_nginx()).await;
     };
     log_http_access(
         "GET",
@@ -1001,11 +1071,11 @@ async fn handle_stats_nginx(
         StatusCode::OK,
         &format!("stream='{}'", s.id),
     );
-    let response = xml_response(
-        StatusCode::OK,
-        build_nginx_xml(&state.db, Some(&s.id), true),
-    );
-    pace_public_stats(start, response).await
+    let (pubs, players) = state.db.stats_sessions(Some(&s.id));
+    if pubs.is_empty() && players.is_empty() {
+        return pace_public_stats(start, public_stats_offline_nginx()).await;
+    }
+    xml_response(StatusCode::OK, build_nginx_xml(&pubs, &players, true))
 }
 
 async fn handle_streams_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -2464,7 +2534,7 @@ async fn handle_stream_stats(
     }
     let path = format!("/api/v1/streams/{id}/stats");
     if bearer {
-        match state.db.stream_get(&id) {
+        match state.db.stats_stream_get(&id) {
             DbLookup::Ok(_) => {
                 log_http_access("GET", &path, &peer, StatusCode::OK, "bearer");
                 #[cfg(feature = "cluster")]
@@ -2478,7 +2548,8 @@ async fn handle_stream_stats(
                         if !local_owner
                             && let Some((proxied, _read_budget)) = mgr.proxy_stream_stats(&id).await
                         {
-                            let mut body = build_json_stats(&state.db, Some(&id));
+                            let (pubs, players) = state.db.stats_sessions(Some(&id));
+                            let mut body = json!(full_stats(&pubs, &players));
                             if let Some(obj) = body.as_object_mut() {
                                 obj.insert("cluster_proxy".into(), proxied);
                                 obj.insert(
@@ -2488,7 +2559,8 @@ async fn handle_stream_stats(
                             }
                             return Json(body).into_response();
                         }
-                        let mut body = build_json_stats(&state.db, Some(&id));
+                        let (pubs, players) = state.db.stats_sessions(Some(&id));
+                        let mut body = json!(full_stats(&pubs, &players));
                         if let Some(obj) = body.as_object_mut() {
                             obj.insert(
                                 "owner_node_id".into(),
@@ -2498,7 +2570,7 @@ async fn handle_stream_stats(
                         return Json(body).into_response();
                     }
                 }
-                return Json(build_json_stats(&state.db, Some(&id))).into_response();
+                return stream_stats_response(&state.db, &id);
             }
             DbLookup::Missing => {
                 log_http_access(
@@ -2531,15 +2603,19 @@ async fn handle_stream_stats(
         log_http_access("GET", &path, &peer, StatusCode::OK, "invalid stats key");
         return pace_public_stats(start, public_stats_offline_response()).await;
     }
-    let (response, detail) = match build_public_json_stats(&state.db, &id) {
-        Some(body) => (Json(body).into_response(), format!("stream='{id}'")),
-        None => (
-            public_stats_offline_response(),
-            format!("stream='{id}' offline"),
-        ),
-    };
-    log_http_access("GET", &path, &peer, StatusCode::OK, &detail);
-    pace_public_stats(start, response).await
+    let live = public_stats_response(&state.db, &id);
+    let offline = if live.is_some() { "" } else { " offline" };
+    log_http_access(
+        "GET",
+        &path,
+        &peer,
+        StatusCode::OK,
+        &format!("stream='{id}'{offline}"),
+    );
+    match live {
+        Some(response) => response,
+        None => pace_public_stats(start, public_stats_offline_response()).await,
+    }
 }
 
 // ---------- cluster management ----------
@@ -5497,6 +5573,91 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn stats_json_is_byte_identical_to_a_serde_json_value() {
+        let state = roomy_state();
+        let viewer = add_stream(&state, "sx");
+        add_live_sessions(&state.db, "sx", &viewer);
+        let (pubs, players) = state.db.stats_sessions(Some("sx"));
+        let full = full_stats(&pubs, &players);
+        let (p, pl) = (&pubs[0], &players[0]);
+        let (uptime, player_uptime) = (full.streams[0].uptime, full.players[0].uptime);
+        let video = json!({"codec": "H264", "width": 1280, "height": 720, "fps": 30.0});
+        assert_eq!(
+            serde_json::to_string(&full).unwrap(),
+            json!({
+                "streams": [{
+                    "id": "sx", "name": p.stream_name, "app": "live", "uptime": uptime,
+                    "bytes_in": 4096, "bitrate_kbps": 3000.0, "rtt_ms": 0.0,
+                    "video": video, "audio": {"codec": "AAC"},
+                }],
+                "players": [{
+                    "id": "sx_player", "stream_name": pl.stream_name, "app": "live",
+                    "uptime": player_uptime, "bytes_out": 2048, "bitrate_kbps": 1500.0,
+                    "rtt_ms": 0.0,
+                }],
+                "summary": {"publishers": 1, "players": 1, "total_clients": 2},
+            })
+            .to_string()
+        );
+
+        let public = public_stats(p);
+        assert_eq!(
+            serde_json::to_string(&public).unwrap(),
+            json!({
+                "uptime": public.uptime, "bytes_in": 4096, "bitrate_kbps": 3000.0,
+                "rtt_ms": 0.0, "video": video, "audio": {"codec": "AAC"},
+            })
+            .to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn public_stats_pace_every_answer_but_live_ones() {
+        let state = roomy_state();
+        let viewer = add_stream(&state, "sx");
+        add_stream(&state, "idle");
+        add_live_sessions(&state.db, "sx", &viewer);
+        let app = router(state);
+        let elapsed = async |uri: String| {
+            let start = Instant::now();
+            send(&app, "GET", &uri, false, None).await;
+            start.elapsed()
+        };
+        let live_key = "st_sx_key_with_sufficient_length_here";
+        let idle_key = "st_idle_key_with_sufficient_length_here";
+        let unknown_key = "st_none_key_with_sufficient_length_here";
+        for path in ["/stats", "/stats-nginx"] {
+            // The answer says itself that the key is valid, so its timing cannot
+            // tell more. The fastest of many keeps a busy machine out of it.
+            let mut fastest = Duration::MAX;
+            for _ in 0..50 {
+                fastest = fastest.min(elapsed(format!("{path}?key={live_key}")).await);
+            }
+            assert!(fastest < STATS_MIN_RESPONSE, "{path} took {fastest:?}");
+            for key in [idle_key, unknown_key] {
+                assert!(elapsed(format!("{path}?key={key}")).await >= STATS_MIN_RESPONSE);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stats_rate_limit_off_admits_every_request() {
+        let state = test_state_with_config(ServerConfig {
+            api_token: TOKEN.to_string(),
+            http_rate_limit_stats: crate::rate_limit::RATE_LIMIT_OFF,
+            ..Default::default()
+        });
+        let viewer = add_stream(&state, "sx");
+        add_live_sessions(&state.db, "sx", &viewer);
+        let app = router(state);
+        for _ in 0..500 {
+            let uri = "/stats?key=st_sx_key_with_sufficient_length_here";
+            let (status, _) = send(&app, "GET", uri, false, None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+
     #[tokio::test]
     async fn stream_stats_with_bearer_returns_full_json() {
         let state = roomy_state();
@@ -5638,7 +5799,8 @@ mod tests {
         }));
 
         // Player-only: the application name comes from the player row.
-        let xml = build_nginx_xml(&db, None, false);
+        let (pubs, players) = db.stats_sessions(None);
+        let xml = build_nginx_xml(&pubs, &players, false);
         assert!(xml.contains("<name>games</name>"));
         assert!(xml.contains("<name>b&lt;&amp;&gt;name</name>"));
         assert!(xml.contains("<publisher>0</publisher>"));
@@ -5646,7 +5808,8 @@ mod tests {
         assert!(!xml.contains("<meta>"));
 
         add_live_sessions(&db, "a", &viewer);
-        let xml = build_nginx_xml(&db, None, false);
+        let (pubs, players) = db.stats_sessions(None);
+        let xml = build_nginx_xml(&pubs, &players, false);
         assert!(xml.contains("<name>live</name>"), "publisher app wins");
         assert!(xml.contains("<name>Stream a</name>"));
         assert!(xml.contains("<name>b&lt;&amp;&gt;name</name>"));

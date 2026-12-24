@@ -43,6 +43,36 @@ GitHub-hosted runner and compares every run with the last release and the last
 - The CI numbers are not comparable with the hand-run tables in
   `BENCHMARKS.md` (different machine).
 
+## Statistics endpoints
+
+`.github/workflows/stats-benchmarks.yml` compares two builds with
+[`scripts/stats_bench.py`](../scripts/stats_bench.py). It runs by hand
+(*Actions → Stats benchmarks → Run workflow*, with the two refs to compare) and
+on pull requests that change the benchmark itself, and publishes nothing: the
+tables are in the job summary, the raw data in the artifacts.
+
+| Suite | Contents |
+|---|---|
+| `http` | 1 to 5000 clients at 10 to 50000 requests per second, and the maximum rate per endpoint |
+| `streaming` | Publishers and viewers over RTMP and RTMPS without statistics requests |
+| `combined` | Both at once, including reconnecting viewers |
+| `limit` | 5000 viewers on one stream |
+| `soak` | Constant mixed load for 5, 30 and 60 minutes, sampled every minute |
+
+Both builds run alternately in the same job; the tables show the median of the
+repeats with their range. The load generator, ffmpeg and the viewers share the
+runner's CPUs with the server, so the highest levels show what the whole
+machine can do. Offered and achieved request rates are both listed.
+
+To run it locally:
+
+```bash
+cargo build --release --example stats_load
+(cd ../librtmp2 && cargo build --release --example bench_relay)
+scripts/stats_bench.py --server before=/path/to/old --server after=target/release/librtmp2-server \
+    --suite http --repeat 3
+```
+
 ## Data
 
 Results are plain files on `main` (committed by

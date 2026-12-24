@@ -9,13 +9,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Cap tracked client keys so a scan with many spoofed IPs cannot exhaust RAM.
 const MAX_TRACKED_KEYS: usize = 10_000;
+
+/// A cap with this value means "no limit": such requests are not tracked.
+pub const RATE_LIMIT_OFF: usize = usize::MAX;
 
 /// Configurable HTTP rate-limit buckets (loaded from config / env).
 #[derive(Debug, Clone)]
@@ -52,7 +55,8 @@ pub struct RateLimiter {
 /// eviction can judge "currently rate-limited" against this bucket's own cap
 /// rather than the incoming request's (possibly larger) cap.
 struct Bucket {
-    entries: Vec<Instant>,
+    /// Oldest first: timestamps are taken while the map is locked.
+    entries: VecDeque<Instant>,
     max_requests: usize,
 }
 
@@ -75,7 +79,7 @@ impl RateLimiter {
             .is_none_or(|age| age < self.config.window)
     }
 
-    fn active_request_count(&self, entries: &[Instant], now: Instant) -> usize {
+    fn active_request_count(&self, entries: &VecDeque<Instant>, now: Instant) -> usize {
         entries
             .iter()
             .copied()
@@ -83,10 +87,21 @@ impl RateLimiter {
             .count()
     }
 
+    /// Drop the timestamps that left the window. Looks only at the expired ones
+    /// and the first live one, so its cost does not grow with the cap.
+    fn drop_expired(&self, entries: &mut VecDeque<Instant>, now: Instant) {
+        while entries
+            .front()
+            .is_some_and(|t| !self.timestamp_in_window(now, *t))
+        {
+            entries.pop_front();
+        }
+    }
+
     /// Drop client keys whose sliding window has fully expired.
     fn purge_expired(&self, guard: &mut HashMap<String, Bucket>, now: Instant) {
         guard.retain(|_, bucket| {
-            bucket.entries.retain(|t| self.timestamp_in_window(now, *t));
+            self.drop_expired(&mut bucket.entries, now);
             !bucket.entries.is_empty()
         });
     }
@@ -106,7 +121,7 @@ impl RateLimiter {
             .filter(|(_, bucket)| {
                 self.active_request_count(&bucket.entries, now) < bucket.max_requests
             })
-            .min_by_key(|(_, bucket)| bucket.entries.last().copied().unwrap_or_else(Instant::now))
+            .min_by_key(|(_, bucket)| bucket.entries.back().copied().unwrap_or_else(Instant::now))
             .map(|(key, _)| key.clone())
         else {
             return false;
@@ -124,12 +139,12 @@ impl RateLimiter {
         let now = Instant::now();
 
         if let Some(bucket) = guard.get_mut(key) {
-            bucket.entries.retain(|t| self.timestamp_in_window(now, *t));
+            self.drop_expired(&mut bucket.entries, now);
             if bucket.entries.len() >= max_requests {
                 return false;
             }
             if !bucket.entries.is_empty() {
-                bucket.entries.push(now);
+                bucket.entries.push_back(now);
                 return true;
             }
             guard.remove(key);
@@ -149,7 +164,7 @@ impl RateLimiter {
         guard.insert(
             key.to_string(),
             Bucket {
-                entries: vec![now],
+                entries: VecDeque::from([now]),
                 max_requests,
             },
         );
@@ -307,10 +322,12 @@ pub async fn middleware(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    let peer = client_ip(&request, limiter.trusted_proxies.as_slice());
-    let token = limiter.api_token.read().clone();
-    let authenticated = bearer_authenticated(request.headers(), &token);
+    let authenticated = bearer_authenticated(request.headers(), &limiter.api_token.read());
     let (max, bucket) = limiter.bucket_for(path, authenticated);
+    if max == RATE_LIMIT_OFF {
+        return next.run(request).await;
+    }
+    let peer = client_ip(&request, limiter.trusted_proxies.as_slice());
     let key = format!("{}:{bucket}", rate_limit_bucket_ip(peer));
     if !limiter.check(&key, max) {
         let method = request.method().as_str();
@@ -375,7 +392,7 @@ mod tests {
             let stale = Instant::now() - Duration::from_secs(61);
             for bucket in guard.values_mut() {
                 bucket.entries.clear();
-                bucket.entries.push(stale);
+                bucket.entries.push_back(stale);
             }
         }
 
@@ -398,7 +415,7 @@ mod tests {
             guard.insert(
                 limited_key.to_string(),
                 Bucket {
-                    entries: vec![now - Duration::from_secs(1); max],
+                    entries: vec![now - Duration::from_secs(1); max].into(),
                     max_requests: max,
                 },
             );
@@ -406,7 +423,7 @@ mod tests {
                 guard.insert(
                     format!("198.51.100.{i}:api"),
                     Bucket {
-                        entries: vec![now - Duration::from_secs(30)],
+                        entries: vec![now - Duration::from_secs(30)].into(),
                         max_requests: max,
                     },
                 );
@@ -436,7 +453,7 @@ mod tests {
                 guard.insert(
                     format!("203.0.113.{i}:api"),
                     Bucket {
-                        entries: vec![now; max],
+                        entries: vec![now; max].into(),
                         max_requests: max,
                     },
                 );

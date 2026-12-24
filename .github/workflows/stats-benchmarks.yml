@@ -1,0 +1,136 @@
+name: Stats benchmarks
+
+# Compares the statistics endpoints and the streaming load of two builds in the
+# same job (see docs/ci-benchmarks.md). Results go to the job summary and the
+# artifacts; nothing is published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      before:
+        description: Ref to compare against
+        type: string
+        default: main
+      repeat:
+        description: Runs per scenario and build
+        type: string
+        default: "3"
+      soak:
+        description: Also run the 5, 30 and 60 minute soak tests
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/stats-benchmarks.yml
+      - scripts/stats_bench.py
+      - examples/stats_load.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stats-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.before || github.event.pull_request.base.sha }}
+          path: before
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check out librtmp2 (the viewers, at the version this server builds on)
+        run: |
+          ver="$(awk '/^name = "librtmp2"$/ {getline; gsub(/[^0-9.]/, "", $3); print $3; exit}' Cargo.lock)"
+          git clone --quiet --depth 1 --branch "v$ver" https://github.com/OpenRTMP/librtmp2 librtmp2-lib
+
+      - name: Build
+        run: |
+          mkdir bin
+          cargo build --release --locked --bins --example stats_load
+          cp target/release/librtmp2-server bin/after
+          cp target/release/examples/stats_load bin/
+          # Same target directory, so the dependencies are built once.
+          (cd before && CARGO_TARGET_DIR=../target cargo build --release --locked --bins)
+          cp target/release/librtmp2-server bin/before
+          # The librtmp2 tag ships no Cargo.lock; seed it with this server's.
+          cp Cargo.lock librtmp2-lib/Cargo.lock
+          (cd librtmp2-lib && cargo update --workspace && cargo build --release --locked --example bench_relay)
+          cp librtmp2-lib/target/release/examples/bench_relay bin/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stats-bench-bin
+          path: bin
+          retention-days: 7
+
+  bench:
+    name: ${{ matrix.suite }}${{ matrix.minutes && format(' {0} min', matrix.minutes) || '' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [http, streaming, combined, limit]
+        include:
+          - { suite: soak, minutes: 5 }
+          - { suite: soak, minutes: 30 }
+          - { suite: soak, minutes: 60 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.suite != 'soak' || github.event_name == 'pull_request' || inputs.soak
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.suite != 'soak' || github.event_name == 'pull_request' || inputs.soak
+        with:
+          name: stats-bench-bin
+          path: bin
+
+      - name: Measure
+        if: matrix.suite != 'soak' || github.event_name == 'pull_request' || inputs.soak
+        env:
+          SUITE: ${{ matrix.suite }}
+          MINUTES: ${{ matrix.minutes || 5 }}
+          REPEAT: ${{ matrix.suite == 'soak' && '1' || inputs.repeat || '3' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          chmod +x bin/*
+          mkdir -p target/release/examples viewers/target/release/examples
+          mv bin/stats_load target/release/examples/
+          mv bin/bench_relay viewers/target/release/examples/
+          python3 scripts/stats_bench.py --server before=bin/before --server after=bin/after \
+            --suite "$SUITE" --repeat "$REPEAT" --soak-minutes "$MINUTES" \
+            --librtmp2-dir viewers --out result.json
+          {
+            echo "## $SUITE"
+            echo
+            echo "$(nproc) CPUs ($(lscpu | sed -n 's/^Model name: *//p' | head -1))," \
+              "$(free -g | awk '/^Mem/ {print $2}') GiB RAM, Linux $(uname -r), $ImageOS $ImageVersion"
+            echo
+            python3 scripts/stats_bench.py --report result.json
+          } | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          cat report.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('result.json') != ''
+        with:
+          name: stats-bench-${{ matrix.suite }}${{ matrix.minutes }}
+          path: |
+            result.json
+            report.md

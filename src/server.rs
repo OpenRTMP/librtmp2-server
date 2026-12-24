@@ -1279,6 +1279,14 @@ pub(crate) struct TrackedConn {
     /// Last `update_player_stats` hand-off and the bridge's
     /// `player_stats_generation` at that time (same once-per-second cadence).
     last_stats_call: Option<(Instant, u64)>,
+    /// Same for `update_publisher_stats` and `publisher_stats_generation`.
+    last_publisher_stats_call: Option<(Instant, u64)>,
+}
+
+/// Whether the bridge would act on a stats update now: it ignores calls within
+/// a second of the last one unless a rebase was armed since (`generation`).
+fn stats_call_due(last: Option<(Instant, u64)>, generation: u64) -> bool {
+    last.is_none_or(|(at, seen)| seen != generation || at.elapsed() >= STATS_FORWARD_INTERVAL)
 }
 
 /// How often the poll loop forwards a connection's RTT to the bridge; matches
@@ -1664,6 +1672,7 @@ pub(crate) fn process_server_connections(
                 conn.remote_addr
             );
             entry.publishing = true;
+            entry.last_publisher_stats_call = None;
             entry.stream_id = stream_id;
             conn.relay_key = entry.stream_id.clone();
             conn.relay_enabled = true;
@@ -1753,37 +1762,31 @@ pub(crate) fn process_server_connections(
 
         // Publisher stats: media bytes only (excludes RTMP control overhead).
         if is_publishing {
-            let new_video = conn
-                .detected_video_codec
-                .as_deref()
-                .unwrap_or("")
-                .to_string();
-            let new_audio = conn
-                .detected_audio_codec
-                .as_deref()
-                .unwrap_or("")
-                .to_string();
-
-            if !new_video.is_empty() && new_video != entry.video_codec {
-                entry.video_codec = new_video;
+            let generation = rtmp_bridge.publisher_stats_generation();
+            if stats_call_due(entry.last_publisher_stats_call, generation) {
+                for (detected, known) in [
+                    (&conn.detected_video_codec, &mut entry.video_codec),
+                    (&conn.detected_audio_codec, &mut entry.audio_codec),
+                ] {
+                    if let Some(codec) = detected.as_deref().filter(|c| !c.is_empty()) {
+                        codec.clone_into(known);
+                    }
+                }
+                rtmp_bridge.update_publisher_stats(
+                    conn_id,
+                    conn.media_bytes_received,
+                    &entry.video_codec,
+                    &entry.audio_codec,
+                    crate::rtmp_bridge::PublisherStreamMetadata {
+                        video_width: conn.detected_video_width,
+                        video_height: conn.detected_video_height,
+                        framerate: conn.detected_video_framerate,
+                        audio_sample_rate: conn.detected_audio_sample_rate,
+                        audio_channels: conn.detected_audio_channels,
+                    },
+                );
+                entry.last_publisher_stats_call = Some((Instant::now(), generation));
             }
-            if !new_audio.is_empty() && new_audio != entry.audio_codec {
-                entry.audio_codec = new_audio;
-            }
-
-            rtmp_bridge.update_publisher_stats(
-                conn_id,
-                conn.media_bytes_received,
-                &entry.video_codec,
-                &entry.audio_codec,
-                crate::rtmp_bridge::PublisherStreamMetadata {
-                    video_width: conn.detected_video_width,
-                    video_height: conn.detected_video_height,
-                    framerate: conn.detected_video_framerate,
-                    audio_sample_rate: conn.detected_audio_sample_rate,
-                    audio_channels: conn.detected_audio_channels,
-                },
-            );
         }
 
         if is_playing {
@@ -1796,14 +1799,8 @@ pub(crate) fn process_server_connections(
             {
                 entry.awaiting_first_frame = None;
             }
-            // The bridge ignores calls within a second of its last update
-            // unless a rebase is pending, so only take its lock when one of
-            // those holds.
             let generation = rtmp_bridge.player_stats_generation();
-            let stats_due = entry.last_stats_call.is_none_or(|(at, seen)| {
-                seen != generation || at.elapsed() >= STATS_FORWARD_INTERVAL
-            });
-            if stats_due {
+            if stats_call_due(entry.last_stats_call, generation) {
                 rtmp_bridge.update_player_stats(conn_id, conn.media_bytes_sent);
                 entry.last_stats_call = Some((Instant::now(), generation));
             }
@@ -3270,11 +3267,12 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTH_COMPLETIONS_RX, ReadinessSource, ReadinessWaiter, ServerApp, TrackedConn,
-        any_negotiating, bind_rtmp_listener_set, bind_with_default_port, drain_auth_completions,
-        drain_deleted_stream_roles, eviction_stream_id, ipv6_wildcard_for,
+        AUTH_COMPLETIONS_RX, ReadinessSource, ReadinessWaiter, STATS_FORWARD_INTERVAL, ServerApp,
+        TrackedConn, any_negotiating, bind_rtmp_listener_set, bind_with_default_port,
+        drain_auth_completions, drain_deleted_stream_roles, eviction_stream_id, ipv6_wildcard_for,
         live_stream_ids_for_deleted_markers, newest_conn_id, player_release_due,
-        publisher_release_due, should_evict_idle_conn, wait_for_readiness_or_timeout,
+        publisher_release_due, should_evict_idle_conn, stats_call_due,
+        wait_for_readiness_or_timeout,
     };
     use crate::auth_worker::{AuthCompletion, AuthKind};
     use crate::config::ServerConfig;
@@ -3288,6 +3286,15 @@ mod tests {
 
     fn stale_first_seen(now: Instant) -> Option<Instant> {
         now.checked_sub(Duration::from_secs(120))
+    }
+
+    #[test]
+    fn stats_calls_wait_for_the_interval_or_a_rebase() {
+        let now = Instant::now();
+        assert!(stats_call_due(None, 7));
+        assert!(!stats_call_due(Some((now, 7)), 7));
+        assert!(stats_call_due(Some((now, 6)), 7));
+        assert!(stats_call_due(Some((now - STATS_FORWARD_INTERVAL, 7)), 7));
     }
 
     #[test]

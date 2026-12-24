@@ -217,6 +217,9 @@ pub struct DbRtmpBridge {
     /// poll loop can throttle `update_player_stats` to its once-per-second
     /// debounce without ever delaying a rebase (see `player_stats_generation`).
     player_stats_generation: std::sync::atomic::AtomicU64,
+    /// Publisher counterpart, for `publisher_stats_reset_pending` and
+    /// `update_publisher_stats`.
+    publisher_stats_generation: std::sync::atomic::AtomicU64,
     /// Fast-path play rows whose `PersistPlay` job is still queued. Their
     /// in-memory slot is settled by the queued write, not by a release that
     /// sees no durable row yet.
@@ -324,6 +327,7 @@ impl DbRtmpBridge {
             db,
             conns: Mutex::new(HashMap::new()),
             player_stats_generation: std::sync::atomic::AtomicU64::new(0),
+            publisher_stats_generation: std::sync::atomic::AtomicU64::new(0),
             pending_fast_play_rows: Mutex::new(HashSet::new()),
             deleted_streams,
             auth_failures: Mutex::new(HashMap::new()),
@@ -802,6 +806,8 @@ impl DbRtmpBridge {
                     cs.publisher_bytes_base = 0;
                     cs.publisher_bytes_at_last_stats = 0;
                     cs.publisher_stats_reset_pending = true;
+                    self.publisher_stats_generation
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
                     abandoned_pubs.push(*conn_id);
                 }
                 if drop_play {
@@ -916,6 +922,8 @@ impl DbRtmpBridge {
         // otherwise inherit a bytes_base of 0 and misattribute the
         // prior session's bytes to the new one.
         cs.publisher_stats_reset_pending = true;
+        self.publisher_stats_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Deactivate the publisher session `publisher_id` when it is still this
@@ -978,6 +986,8 @@ impl DbRtmpBridge {
         cs.publisher_bytes_base = 0;
         cs.publisher_bytes_at_last_stats = 0;
         cs.publisher_stats_reset_pending = true;
+        self.publisher_stats_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Deactivate the player session `player_id` when it is still this
@@ -1142,7 +1152,8 @@ impl DbRtmpBridge {
     }
 
     /// Update publisher stats (media bytes_in, bitrate, codec) in the DB.
-    /// Called from the server poll loop after every poll iteration.
+    /// Calls within a second of the last update change nothing unless a rebase
+    /// is pending, see [`Self::publisher_stats_generation`].
     pub fn update_publisher_stats(
         &self,
         conn: ConnId,
@@ -1212,6 +1223,13 @@ impl DbRtmpBridge {
 
         // Stats-only write: must not touch `active` (TOCTOU vs release_publisher).
         self.db.queue_publisher_stats(&pub_id, &pub_row_clone);
+    }
+
+    /// Publisher counterpart of [`Self::player_stats_generation`], for
+    /// callers that throttle `update_publisher_stats`.
+    pub fn publisher_stats_generation(&self) -> u64 {
+        self.publisher_stats_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Changes whenever some connection's player stats must be rebased on its
@@ -1526,6 +1544,8 @@ impl DbRtmpBridge {
             cs.publisher_last_stats_at = None;
             cs.publisher_bytes_at_last_stats = 0;
             cs.publisher_stats_reset_pending = true;
+            self.publisher_stats_generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
 
         crate::log_info!(
