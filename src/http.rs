@@ -617,6 +617,24 @@ fn public_stats_response(db: &Db, stream_id: &str) -> Option<Response> {
 
 // ---------- XML stats (nginx-rtmp compatible) ----------
 
+/// One `<client>` of a stream; `publisher` is 1 or 0.
+fn push_xml_client(out: &mut String, uptime_ms: i64, publisher: u8) {
+    use std::fmt::Write;
+
+    let _ = write!(
+        out,
+        "          <client>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<time>{uptime_ms}</time>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<flashver>FMLE/3.0</flashver>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<dropped>0</dropped>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<avsync>0</avsync>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<timestamp>{uptime_ms}</timestamp>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<active>1</active>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<publisher>{publisher}</publisher>\n\
+             \x20\x20\x20\x20\x20\x20\x20\x20</client>\n",
+    );
+}
+
 fn build_nginx_xml(pubs: &[Publisher], players: &[Player], redact_identifiers: bool) -> String {
     use std::fmt::Write;
 
@@ -677,6 +695,10 @@ fn build_nginx_xml(pubs: &[Publisher], players: &[Player], redact_identifiers: b
         &mut groups[last]
     }
 
+    fn stream_label(name: &str, redact: bool) -> &str {
+        if redact { "stream" } else { name }
+    }
+
     let mut groups: Vec<StreamGroup> = Vec::new();
 
     for p in pubs {
@@ -685,13 +707,10 @@ fn build_nginx_xml(pubs: &[Publisher], players: &[Player], redact_identifiers: b
         // audio/video bandwidth like nginx-rtmp does, so bw_video mirrors bw_in —
         // nginx-rtmp-compatible consumers (e.g. NOALBS) read bw_video for switching.
         let bw_in = (p.bitrate_kbps * 1000.0) as i64;
-        let stream_label = if redact_identifiers {
-            "stream"
-        } else {
-            p.stream_name.as_str()
-        };
-
-        let group = find_group(&mut groups, stream_label);
+        let group = find_group(
+            &mut groups,
+            stream_label(&p.stream_name, redact_identifiers),
+        );
         group.uptime_ms = uptime_ms;
         group.bw_in = bw_in;
         group.bytes_in = p.bytes_in;
@@ -702,47 +721,22 @@ fn build_nginx_xml(pubs: &[Publisher], players: &[Player], redact_identifiers: b
         if !p.audio_codec.is_empty() {
             group.audio = Some((p.audio_codec.clone(), p.audio_sample_rate, p.audio_channels));
         }
-        let _ = write!(
-            group.clients,
-            "          <client>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<time>{uptime_ms}</time>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<flashver>FMLE/3.0</flashver>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<dropped>0</dropped>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<avsync>0</avsync>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<timestamp>{uptime_ms}</timestamp>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<active>1</active>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<publisher>1</publisher>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20</client>\n",
-        );
+        push_xml_client(&mut group.clients, uptime_ms, 1);
     }
 
     for pl in players {
         let uptime_ms = (now - pl.connected_at).max(0) * 1000;
         let bw_out = (pl.bitrate_kbps * 1000.0) as i64;
-        let stream_label = if redact_identifiers {
-            "stream"
-        } else {
-            pl.stream_name.as_str()
-        };
-
-        let group = find_group(&mut groups, stream_label);
+        let group = find_group(
+            &mut groups,
+            stream_label(&pl.stream_name, redact_identifiers),
+        );
         if group.clients.is_empty() {
             group.uptime_ms = uptime_ms;
         }
         group.bw_out += bw_out;
         group.bytes_out += pl.bytes_out;
-        let _ = write!(
-            group.clients,
-            "          <client>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<time>{uptime_ms}</time>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<flashver>FMLE/3.0</flashver>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<dropped>0</dropped>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<avsync>0</avsync>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<timestamp>{uptime_ms}</timestamp>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<active>1</active>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20<publisher>0</publisher>\n\
-             \x20\x20\x20\x20\x20\x20\x20\x20</client>\n",
-        );
+        push_xml_client(&mut group.clients, uptime_ms, 0);
     }
 
     for g in &groups {

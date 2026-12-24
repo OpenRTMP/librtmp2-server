@@ -116,21 +116,21 @@ jobs:
           mv bin/bench_relay viewers/target/release/examples/
           python3 scripts/stats_bench.py --server before=bin/before --server after=bin/after \
             --suite "$SUITE" --repeat "$REPEAT" --soak-minutes "$MINUTES" \
-            --librtmp2-dir viewers --out result.json
+            --librtmp2-dir viewers
           {
             echo "## $SUITE"
             echo
             echo "$(nproc) CPUs ($(lscpu | sed -n 's/^Model name: *//p' | head -1))," \
               "$(free -g | awk '/^Mem/ {print $2}') GiB RAM, Linux $(uname -r), $ImageOS $ImageVersion"
             echo
-            python3 scripts/stats_bench.py --report result.json
+            python3 scripts/stats_bench.py --report < stats-bench.json
           } | tee report.md >> "$GITHUB_STEP_SUMMARY"
           cat report.md
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && hashFiles('result.json') != ''
+        if: always() && hashFiles('stats-bench.json') != ''
         with:
           name: stats-bench-${{ matrix.suite }}${{ matrix.minutes }}
           path: |
-            result.json
+            stats-bench.json
             report.md

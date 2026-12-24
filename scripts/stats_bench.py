@@ -12,34 +12,38 @@ Requirements: ffmpeg, openssl (RTMPS scenarios),
 
 Example (compare two builds):
   scripts/stats_bench.py --server before=/tmp/before --server after=target/release/librtmp2-server \\
-      --suite http --repeat 3 --out result.json
-  scripts/stats_bench.py --report result.json
+      --suite http --repeat 3
+  scripts/stats_bench.py --report < stats-bench.json
 
 Only the server process is measured (CPU, memory, context switches), but the
 load generator, ffmpeg and the viewers share the machine with it.
 """
 
 import argparse
+import itertools
 import json
 import os
 import random
 import re
 import resource
+import secrets
 import shutil
-import sqlite3
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKEN = "stats_bench_api_token_with_sufficient_length_0001"
+TOKEN = secrets.token_hex(32)
 HTTP_PORT, RTMP_PORT, RTMPS_PORT = 18080, 11935, 11936
 TICKS = os.sysconf("SC_CLK_TCK")
 # (clients, requests per second); a rate of 0 sends without a target rate.
 LEVELS = [(1, 10), (10, 100), (100, 1000), (500, 5000), (1000, 10000), (5000, 50000)]
+RESULTS = Path("stats-bench.json")
 GOP_SECS = 2  # keyframe interval of the source stream
 PLAYERS_PER_KEY = 5  # MAX_CONNECTIONS_PER_PLAY_KEY
 
@@ -101,7 +105,7 @@ def suites():
 
 def api(method, path, body=None):
     request = urllib.request.Request(
-        f"http://127.0.0.1:{HTTP_PORT}{path}", method=method,
+        f"http://127.0.0.1:{HTTP_PORT}{urllib.parse.quote(path)}", method=method,
         data=None if body is None else json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -115,7 +119,7 @@ def wait_until(what, check, seconds=60):
             if check():
                 return
         except OSError:
-            pass
+            pass  # not listening yet
         time.sleep(0.1)
     raise RuntimeError(f"timed out waiting for {what}")
 
@@ -133,7 +137,7 @@ class Usage:
             except OSError:
                 continue
             fields = stat.rsplit(") ", 1)[1].split()
-            name = re.sub(r"[-\d]+$", "", stat.split("(", 1)[1].rsplit(")", 1)[0])
+            name = stat.split("(", 1)[1].rsplit(")", 1)[0].rstrip("-0123456789")
             self.threads[task.name] = (name, int(fields[11]) + int(fields[12]))
             self.switches += sum(int(n) for n in re.findall(r"ctxt_switches:\s+(\d+)", status))
         status = Path(f"/proc/{pid}/status").read_text()
@@ -200,14 +204,15 @@ class Bench:
             cert, key = self.certificate()
             env |= {"LRTMP2_TLS_ENABLED": "1", "LRTMP2_TLS_CERT_FILE": str(cert),
                     "LRTMP2_TLS_KEY_FILE": str(key), "LRTMP2_RTMPS_BIND": f"127.0.0.1:{RTMPS_PORT}"}
-        log = open(run / "server.log", "wb")
         top_fd = min(16384, resource.getrlimit(resource.RLIMIT_NOFILE)[0]) - 1
         # Linux doubles a process's descriptor table as descriptors are used, and
         # each step stalls a threaded process for milliseconds. A table that is
         # large enough from the start keeps a build that holds two descriptors
         # more from looking slower at the viewer count where the next step falls.
-        server = subprocess.Popen([Path(binary).resolve()], cwd=run, env=env, stdout=log,
-                                  stderr=log, preexec_fn=lambda: os.close(os.dup2(0, top_fd)))
+        with open(run / "server.log", "wb") as log:
+            server = subprocess.Popen([Path(binary).resolve()], cwd=run, env=env, stdout=log,
+                                      stderr=log,
+                                      preexec_fn=lambda: os.close(os.dup2(0, top_fd)))
         wait_until("the server", lambda: api("GET", "/api/v1/health"))
         return server, run
 
@@ -234,7 +239,8 @@ class Bench:
             "nginx": lambda s: [f"/stats-nginx?key={s['stats_key']}"],
             "bearer": lambda s: [f"/api/v1/streams/{s['id']}/stats\t{TOKEN}"],
         }
-        lines["mixed"] = lambda s: sum((lines[k](s) for k in ("stats", "nginx", "bearer")), [])
+        lines["mixed"] = lambda s: list(itertools.chain.from_iterable(
+            lines[k](s) for k in ("stats", "nginx", "bearer")))
         path = self.work / "targets.txt"
         path.write_text("\n".join(t for s in streams for t in lines[sc["mix"]](s)) + "\n")
         return path
@@ -246,12 +252,12 @@ class Bench:
             streams, urls = self.provision(sc)
             source = self.flv(sc["bitrate"]) if sc["streams"] else None
             for n, stream in enumerate(streams[: sc["streams"]]):
-                procs.append(subprocess.Popen(
-                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-stream_loop", "-1",
-                     "-i", source, "-c", "copy", "-f", "flv",
-                     self.url(sc, stream["publish_key"], tls=n % 2 == 1)],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=open(run / f"publisher{n}.log", "wb")))
+                with open(run / f"publisher{n}.log", "wb") as log:
+                    procs.append(subprocess.Popen(
+                        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-stream_loop",
+                         "-1", "-i", source, "-c", "copy", "-f", "flv",
+                         self.url(sc, stream["publish_key"], tls=n % 2 == 1)],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log))
             live = lambda s: api("GET", f"/api/v1/streams/{s['id']}/stats")["streams"]
             wait_until("the publishers",
                        lambda: all(live(s) and live(s)[0]["bitrate_kbps"] > 0
@@ -410,6 +416,21 @@ def lookup(result, path):
     return result
 
 
+def metric_row(runs, title, path, fmt):
+    """One table row from the runs of each build; None where one has no values."""
+    cells, medians = [], []
+    for build in runs:
+        values = [v for v in (lookup(r, path) for r in build) if v is not None]
+        if not values:
+            return None
+        medians.append(statistics.median(values))
+        spread = f" ({fmt.format(min(values))}-{fmt.format(max(values))})"
+        cells.append(fmt.format(medians[-1]) + (spread if len(values) > 1 else ""))
+    change = (f"{(medians[-1] / medians[0] - 1) * 100:+.1f} %"
+              if len(runs) > 1 and medians[0] else "")
+    return f"| {title} | " + " | ".join([*cells, change]) + " |"
+
+
 def report(results):
     """Markdown: median (min-max over the repeats) per build, change of the last
     build against the first."""
@@ -418,20 +439,9 @@ def report(results):
     for name in dict.fromkeys(r["scenario"]["name"] for r in results):
         lines += [f"### {name}", "", "| | " + " | ".join([*labels, "change"]) + " |",
                   "|---|" + "---:|" * (len(labels) + 1)]
-        for title, path, fmt in METRICS:
-            cells, medians = [], []
-            for label in labels:
-                values = [v for r in results if r["label"] == label
-                          and r["scenario"]["name"] == name
-                          and (v := lookup(r, path)) is not None]
-                if values:
-                    medians.append(statistics.median(values))
-                    spread = f" ({fmt.format(min(values))}-{fmt.format(max(values))})"
-                    cells.append(fmt.format(medians[-1]) + (spread if len(values) > 1 else ""))
-            if len(cells) == len(labels):
-                change = (f"{(medians[-1] / medians[0] - 1) * 100:+.1f} %"
-                          if len(labels) > 1 and medians[0] else "")
-                lines.append(f"| {title} | " + " | ".join([*cells, change]) + " |")
+        runs = [[r for r in results if (r["label"], r["scenario"]["name"]) == (label, name)]
+                for label in labels]
+        lines += filter(None, (metric_row(runs, *metric) for metric in METRICS))
         lines += ["", *soak_table([r for r in results if r["scenario"]["name"] == name])]
     return "\n".join(lines)
 
@@ -471,17 +481,17 @@ def main():
     parser.add_argument("--librtmp2-dir", default=str(ROOT.parent / "librtmp2"))
     parser.add_argument("--secs", type=int, help="measured seconds per run")
     parser.add_argument("--soak-minutes", type=int, default=5)
-    parser.add_argument("--out", default="stats-bench.json")
-    parser.add_argument("--report", metavar="JSON", help="only print the report of a result file")
+    parser.add_argument("--report", action="store_true",
+                        help="only print the report of the results on stdin")
     args = parser.parse_args()
     if args.report:
-        print(report(json.loads(Path(args.report).read_text())))
+        print(report(json.load(sys.stdin)))
         return
     if not args.server:
         parser.error("--server is required")
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-    servers = dict(s.split("=", 1) for s in args.server)
+    servers = {label: path for label, _, path in (s.partition("=") for s in args.server)}
     results = []
     with tempfile.TemporaryDirectory(prefix="stats-bench-") as work:
         bench = Bench(args, work)
@@ -495,7 +505,7 @@ def main():
                 for label, binary in order:
                     r = bench.run(binary, sc)
                     results.append({"scenario": sc, "label": label, "repeat": repeat} | r)
-                    Path(args.out).write_text(json.dumps(results, indent=1))
+                    RESULTS.write_text(json.dumps(results, indent=1))
                     print(f"done: {sc['name']} [{label}, run {repeat + 1}]", flush=True)
     print(report(results))
 
