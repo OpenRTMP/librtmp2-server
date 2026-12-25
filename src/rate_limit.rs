@@ -34,7 +34,7 @@ impl Default for HttpRateLimitConfig {
         Self {
             window: Duration::from_secs(60),
             api_max: 120,
-            stats_max: 30,
+            stats_max: 300,
             default_max: 60,
         }
     }

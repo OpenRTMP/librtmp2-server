@@ -489,6 +489,11 @@ the stream drops to or below them — and `rtt`/`rttOffline` are `rtt_ms`
 ceilings (in milliseconds) that trigger once the RTT reaches or exceeds
 them.
 
+NOALBS requests the stats URL once per second and treats a rate-limited
+answer as an offline stream. The default `HTTP_RATE_LIMIT_STATS=300` (requests
+per minute, client IP and stats endpoint) covers up to five monitored streams;
+raise it, or set it to `off`, if you monitor more from one address.
+
 ---
 
 ## Docker
