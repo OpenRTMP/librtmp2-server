@@ -11,6 +11,11 @@ use crate::db::StreamOwner;
 pub struct OwnershipTracker {
     /// stream_id -> (node_id, epoch)
     owners: Mutex<HashMap<String, (u64, u64)>>,
+    /// Bumped while `owners` is held on every map change. Callers that read
+    /// durable rows before locking the map pass the observed value to the
+    /// guarded hydrate/sync methods so a concurrent local owner change cannot
+    /// be overwritten by the stale snapshot.
+    generation: AtomicU64,
     /// Monotonic epoch source for this node.
     next_epoch: AtomicU64,
 }
@@ -19,8 +24,17 @@ impl OwnershipTracker {
     pub fn new() -> Self {
         Self {
             owners: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
             next_epoch: AtomicU64::new(1),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     pub fn next_epoch(&self) -> u64 {
@@ -28,15 +42,20 @@ impl OwnershipTracker {
     }
 
     pub fn set(&self, stream_id: &str, node_id: u64, epoch: u64) {
-        self.owners
-            .lock()
-            .insert(stream_id.to_string(), (node_id, epoch));
+        {
+            let mut owners = self.owners.lock();
+            owners.insert(stream_id.to_string(), (node_id, epoch));
+            self.bump_generation();
+        }
         self.next_epoch
             .fetch_max(epoch.saturating_add(1), Ordering::Relaxed);
     }
 
     pub fn clear(&self, stream_id: &str) {
-        self.owners.lock().remove(stream_id);
+        let mut owners = self.owners.lock();
+        if owners.remove(stream_id).is_some() {
+            self.bump_generation();
+        }
     }
 
     /// Remove the entry only when it still records `epoch`; returns whether it
@@ -47,6 +66,7 @@ impl OwnershipTracker {
         let mut g = self.owners.lock();
         if g.get(stream_id).map(|(_, e)| *e) == Some(epoch) {
             g.remove(stream_id);
+            self.bump_generation();
             true
         } else {
             false
@@ -54,7 +74,12 @@ impl OwnershipTracker {
     }
 
     pub fn clear_for_node(&self, node_id: u64) {
-        self.owners.lock().retain(|_, (nid, _)| *nid != node_id);
+        let mut owners = self.owners.lock();
+        let before = owners.len();
+        owners.retain(|_, (nid, _)| *nid != node_id);
+        if owners.len() != before {
+            self.bump_generation();
+        }
     }
 
     /// Stream ids the tracker currently attributes to `node_id`.
@@ -67,18 +92,47 @@ impl OwnershipTracker {
             .collect()
     }
 
-    /// Replace tracker contents from durable `stream_owners` rows (followers / restart).
-    pub fn hydrate_from(&self, owners: &[StreamOwner]) {
-        let mut g = self.owners.lock();
-        g.clear();
+    fn replace_rows(owners: &mut HashMap<String, (u64, u64)>, rows: &[StreamOwner]) -> u64 {
+        owners.clear();
         let mut max_epoch = 0u64;
-        for o in owners {
-            g.insert(o.stream_id.clone(), (o.owner_node_id, o.epoch));
+        for o in rows {
+            owners.insert(o.stream_id.clone(), (o.owner_node_id, o.epoch));
             max_epoch = max_epoch.max(o.epoch);
         }
-        drop(g);
+        max_epoch
+    }
+
+    /// Replace tracker contents from durable `stream_owners` rows (followers / restart).
+    pub fn hydrate_from(&self, owners: &[StreamOwner]) {
+        let max_epoch = {
+            let mut g = self.owners.lock();
+            let max_epoch = Self::replace_rows(&mut g, owners);
+            self.bump_generation();
+            max_epoch
+        };
         self.next_epoch
             .fetch_max(max_epoch.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// [`Self::hydrate_from`] only while no local map change happened since
+    /// `expected_generation` was read. Returns whether the rows were applied.
+    pub fn hydrate_from_if_unchanged(
+        &self,
+        owners: &[StreamOwner],
+        expected_generation: u64,
+    ) -> bool {
+        let max_epoch = {
+            let mut g = self.owners.lock();
+            if self.generation.load(Ordering::Acquire) != expected_generation {
+                return false;
+            }
+            let max_epoch = Self::replace_rows(&mut g, owners);
+            self.bump_generation();
+            max_epoch
+        };
+        self.next_epoch
+            .fetch_max(max_epoch.saturating_add(1), Ordering::Relaxed);
+        true
     }
 
     /// Sync from DB list; returns (stream_id, previous (node, epoch)) for every
@@ -88,7 +142,16 @@ impl OwnershipTracker {
     /// ever see the new owner.
     /// Advances the local epoch counter past the highest observed epoch so a
     /// follower never reallocates a stale fencing token after release.
-    pub fn sync_from(&self, owners: &[StreamOwner]) -> Vec<(String, Option<(u64, u64)>)> {
+    ///
+    /// Applies only while no local map change happened since
+    /// `expected_generation` was read, so a snapshot taken before a concurrent
+    /// `set` cannot regress the tracker to older owners or restore released
+    /// rows. Returns `None` when the snapshot is stale.
+    pub fn sync_from_if_unchanged(
+        &self,
+        owners: &[StreamOwner],
+        expected_generation: u64,
+    ) -> Option<Vec<(String, Option<(u64, u64)>)>> {
         let mut changed = Vec::new();
         let mut next = HashMap::with_capacity(owners.len());
         let mut max_epoch = 0u64;
@@ -97,6 +160,9 @@ impl OwnershipTracker {
             max_epoch = max_epoch.max(o.epoch);
         }
         let mut g = self.owners.lock();
+        if self.generation.load(Ordering::Acquire) != expected_generation {
+            return None;
+        }
         for (sid, new) in &next {
             match g.get(sid) {
                 Some(old) if old == new => {}
@@ -109,10 +175,11 @@ impl OwnershipTracker {
             }
         }
         *g = next;
+        self.bump_generation();
         drop(g);
         self.next_epoch
             .fetch_max(max_epoch.saturating_add(1), Ordering::Relaxed);
-        changed
+        Some(changed)
     }
 
     /// Ensure local counter is past `epoch` (e.g. after Raft-assigned log index).
@@ -152,6 +219,49 @@ impl OwnershipTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_snapshot_does_not_overwrite_a_newer_local_owner() {
+        let t = OwnershipTracker::new();
+        let snapshot = vec![StreamOwner {
+            stream_id: "s".to_string(),
+            owner_node_id: 1,
+            epoch: 10,
+            acquired_at: 1,
+        }];
+        // The health tick read `snapshot`, then this node committed and
+        // recorded a newer acquisition before the tick applied its read.
+        let generation = t.generation();
+        t.set("s", 2, 11);
+        assert!(
+            t.sync_from_if_unchanged(&snapshot, generation).is_none(),
+            "a snapshot older than the local set must be rejected"
+        );
+        assert_eq!(t.get("s"), Some((2, 11)));
+
+        // A snapshot taken after that set still applies normally.
+        let fresh = vec![StreamOwner {
+            stream_id: "s".to_string(),
+            owner_node_id: 3,
+            epoch: 12,
+            acquired_at: 2,
+        }];
+        let generation = t.generation();
+        let changed = t.sync_from_if_unchanged(&fresh, generation).unwrap();
+        assert_eq!(changed, vec![("s".to_string(), Some((2, 11)))]);
+        assert_eq!(t.get("s"), Some((3, 12)));
+        let generation = t.generation();
+        t.set("s", 4, 13);
+        assert!(
+            !t.hydrate_from_if_unchanged(&snapshot, generation),
+            "a stale hydrate must not restore the old owner"
+        );
+        assert_eq!(t.get("s"), Some((4, 13)));
+        // Only a guard matching the current generation applies the hydrate.
+        let generation = t.generation();
+        assert!(t.hydrate_from_if_unchanged(&snapshot, generation));
+        assert_eq!(t.get("s"), Some((1, 10)));
+    }
 
     #[test]
     fn clear_if_epoch_removes_only_the_matching_epoch() {

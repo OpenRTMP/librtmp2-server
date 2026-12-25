@@ -1135,11 +1135,19 @@ impl ClusterManager {
     /// empty list would stamp exports with epoch 0 and make receivers fence
     /// them until the next successful sync.
     fn refresh_ownership_from_db(&self) -> Result<(), CoordError> {
+        let generation = self.ownership.generation();
         let owners = self
             .db
             .stream_owner_list_result()
             .map_err(CoordError::Cluster)?;
-        self.ownership.hydrate_from(&owners);
+        if !self
+            .ownership
+            .hydrate_from_if_unchanged(&owners, generation)
+        {
+            return Err(CoordError::Cluster(
+                "ownership tracker changed while refreshing from DB".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -3129,6 +3137,10 @@ impl ClusterManager {
         // A failed read is not "no owners": feeding an empty list into
         // sync_from() would fence every tracked stream and trigger a
         // destructive release/unsubscribe pass. Skip the tick instead.
+        // The health tick can race a local acquire/release between the DB
+        // read and the tracker lock; the generation guard rejects a snapshot
+        // that predates such a local change instead of overwriting it.
+        let generation = self.ownership.generation();
         let owners = match self.db.stream_owner_list_result() {
             Ok(owners) => owners,
             Err(e) => {
@@ -3136,7 +3148,12 @@ impl ClusterManager {
                 return;
             }
         };
-        let changed = self.ownership.sync_from(&owners);
+        let Some(changed) = self.ownership.sync_from_if_unchanged(&owners, generation) else {
+            crate::log_debug!(
+                "Cluster: ownership snapshot changed while it was read; retrying next tick"
+            );
+            return;
+        };
         // Reclaim timeline state for deleted streams even when the ownership
         // sync reports no change: a locally released stream has no tracker
         // entry to report, so its remapper would otherwise leak.
