@@ -103,7 +103,7 @@ impl Default for ServerConfig {
             http_trusted_proxies: Vec::new(),
             http_rate_limit_window_secs: 60,
             http_rate_limit_api: 120,
-            http_rate_limit_stats: 30,
+            http_rate_limit_stats: 300,
             http_rate_limit_default: 60,
             http_max_body_bytes: 64 * 1024,
             api_token: String::new(),
@@ -657,7 +657,7 @@ mod tests {
         assert!(config.http_trusted_proxies.is_empty());
         assert_eq!(config.http_rate_limit_window_secs, 60);
         assert_eq!(config.http_rate_limit_api, 120);
-        assert_eq!(config.http_rate_limit_stats, 30);
+        assert_eq!(config.http_rate_limit_stats, 300);
         assert_eq!(config.http_rate_limit_default, 60);
         assert_eq!(config.http_max_body_bytes, 64 * 1024);
     }

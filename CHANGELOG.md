@@ -16,7 +16,7 @@ begin at `1.0.0`.
 ### Added
 - `HTTP_RATE_LIMIT_STATS=off` (`LRTMP2_HTTP_RATE_LIMIT_STATS=off`) removes the
   request limit of the public statistics endpoints, for dashboards and
-  monitoring that poll often. The default stays at 30 requests per window.
+  monitoring that poll often.
 - `scripts/stats_bench.py` and the *Stats benchmarks* workflow compare the
   statistics endpoints and the streaming load of two builds, see
   `docs/ci-benchmarks.md`.
@@ -33,6 +33,10 @@ begin at `1.0.0`.
   intermediate objects. The output is unchanged.
 - The cost of an HTTP rate-limit check no longer grows with the configured
   limit.
+- The default limit of the public statistics endpoints is 300 requests per
+  minute and client instead of 30. NOALBS asks once per second, ran into the
+  old limit and switched a healthy stream to the offline scene. An existing
+  configuration file that sets `HTTP_RATE_LIMIT_STATS=30` keeps that value.
 
 ### Fixed
 - Benchmarks: the sweep configures SRS in the syntax SRS 6 accepts. SRS
