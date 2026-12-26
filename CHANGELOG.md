@@ -44,9 +44,9 @@ begin at `1.0.0`.
   minute and client instead of 30. NOALBS asks once per second, ran into the
   old limit and switched a healthy stream to the offline scene. An existing
   configuration file that sets `HTTP_RATE_LIMIT_STATS=30` keeps that value.
-- Dependency updates: `cc` 1.16.0, `thiserror` 2.0.24, `uuid` 1.30.0,
-  `wasm-bindgen` 0.2.131 (`wasm-bindgen-futures` 0.4.81), `js-sys` and
-  `web-sys` 0.3.108, and the matching lockfile maintenance bumps.
+- Dependency updates: `cc` 1.16.0, `proc-macro2` 1.0.108, `thiserror` 2.0.24,
+  `uuid` 1.30.0, `wasm-bindgen` 0.2.131 (`wasm-bindgen-futures` 0.4.81),
+  `js-sys` and `web-sys` 0.3.108, and the matching lockfile maintenance bumps.
 - CI only: GitHub Actions pins updated (`softprops/action-gh-release` 3.1.0,
   `taiki-e/install-action` 2.91.6), Renovate config inlined to be
   self-contained, and the benchmark documentation refreshed from the latest CI
