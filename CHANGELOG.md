@@ -24,6 +24,11 @@ begin at `1.0.0`.
   `docs/ci-benchmarks.md`.
 
 ### Changed
+- Dependency bump: `librtmp2` 0.17.5 -> 0.17.6. That release clamps
+  `Buffer::set_size` to the read cursor, so it can no longer move the write
+  cursor below the read cursor after a drain and make `peek` or the available
+  slice run backwards and panic, and corrects the chunk documentation. There
+  is no public signature or API change, so no server code changes.
 - Statistics requests read from their own read-only SQLite connections. They
   no longer wait for each other, for publish/play authorization or for the
   periodic statistics write, and no longer hold those up.
