@@ -13,6 +13,8 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-25
+
 ### Added
 - `HTTP_RATE_LIMIT_STATS=off` (`LRTMP2_HTTP_RATE_LIMIT_STATS=off`) removes the
   request limit of the public statistics endpoints, for dashboards and
@@ -22,6 +24,11 @@ begin at `1.0.0`.
   `docs/ci-benchmarks.md`.
 
 ### Changed
+- Dependency bump: `librtmp2` 0.17.5 -> 0.17.6. That release clamps
+  `Buffer::set_size` to the read cursor, so it can no longer move the write
+  cursor below the read cursor after a drain and make `peek` or the available
+  slice run backwards and panic, and corrects the chunk documentation. There
+  is no public signature or API change, so no server code changes.
 - Statistics requests read from their own read-only SQLite connections. They
   no longer wait for each other, for publish/play authorization or for the
   periodic statistics write, and no longer hold those up.
@@ -37,8 +44,24 @@ begin at `1.0.0`.
   minute and client instead of 30. NOALBS asks once per second, ran into the
   old limit and switched a healthy stream to the offline scene. An existing
   configuration file that sets `HTTP_RATE_LIMIT_STATS=30` keeps that value.
+- Dependency updates: `cc` 1.16.0, `proc-macro2` 1.0.108, `thiserror` 2.0.24,
+  `uuid` 1.30.0, `wasm-bindgen` 0.2.131 (`wasm-bindgen-futures` 0.4.81),
+  `js-sys` and `web-sys` 0.3.108, and the matching lockfile maintenance bumps.
+- CI only: GitHub Actions pins updated (`softprops/action-gh-release` 3.1.0,
+  `taiki-e/install-action` 2.91.6), Renovate config inlined to be
+  self-contained, and the benchmark documentation refreshed from the latest CI
+  runs.
 
 ### Fixed
+- Cluster: an ownership sync or hydrate no longer replaces a newer local owner
+  or epoch with a stale database snapshot when the map generation advanced in
+  between. The health loop and refresh paths capture the generation before
+  reading rows (#449).
+- A rejected cluster `Unsubscribe` is remembered and retried under the
+  subscribe lock until the peer queue has room. A new `Subscribe` waits for
+  the pending `Unsubscribe` and is queued right after it, so the owner refcount
+  stays balanced; pending state is cleared on reconnect, disconnect and
+  shutdown (#449).
 - Benchmarks: the sweep configures SRS in the syntax SRS 6 accepts. SRS
   exited at startup before, which also dropped LiveForge from the results
   and blocked re-measuring a published release. A re-measurement now uses the
@@ -1510,7 +1533,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.0...v0.8.1

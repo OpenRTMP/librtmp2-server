@@ -1232,9 +1232,9 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "librtmp2"
-version = "0.17.5"
+version = "0.17.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edd97c569a0fcf113e4a289393ae4156a9a5bee34f4a39f1a5ba5daaeb38a5a4"
+checksum = "bce941f8a18644c8234f28eee23e539a7e1d86293f79ad08d921c8c9107b2a8b"
 dependencies = [
  "cc",
  "libc",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "librtmp2-server"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1707,9 +1707,9 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
 dependencies = [
  "unicode-ident",
 ]
