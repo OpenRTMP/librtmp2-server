@@ -77,7 +77,11 @@ view() {
     VIEWER=$!
     CHILD_PIDS+=("$VIEWER")
 }
-stop_child() { kill -9 "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
+stop_child() {
+    local pid=$1
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
 
 interop_start "$BIN" "$INTEROP_WORK"
 publish

@@ -53,25 +53,27 @@ trap cleanup EXIT
 
 PUBLISHER=""
 publish() { # <kbit/s>
+    local kbps=$1
     ffmpeg -hide_banner -loglevel warning -re \
         -f lavfi -i "testsrc2=size=640x360:rate=30" \
         -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 30 \
-        -b:v "${1}k" -minrate "${1}k" -maxrate "${1}k" -bufsize "${1}k" \
+        -b:v "${kbps}k" -minrate "${kbps}k" -maxrate "${kbps}k" -bufsize "${kbps}k" \
         -x264-params nal-hrd=cbr -t 180 -f flv "$(interop_url rtmp publish)" \
-        >"$ARTIFACTS/publisher-$1.log" 2>&1 &
+        >"$ARTIFACTS/publisher-$kbps.log" 2>&1 &
     PUBLISHER=$!
     CHILD_PIDS+=("$PUBLISHER")
 }
 
 # wait_scene <scene> <seconds>: the newest switch must be to that scene.
 wait_scene() {
-    local deadline=$((SECONDS + $2)) last=""
+    local scene=$1 seconds=$2 last=""
+    local deadline=$((SECONDS + seconds))
     while (( SECONDS < deadline )); do
         last=$(grep '^scene ' "$SCENES" | tail -1 || true)
-        if [[ "$last" == "scene $1" ]]; then echo "NOALBS switched to $1"; return 0; fi
+        if [[ "$last" == "scene $scene" ]]; then echo "NOALBS switched to $scene"; return 0; fi
         sleep 0.5
     done
-    echo "FAIL: expected scene $1 within $2 s, last switch: ${last:-none}" >&2
+    echo "FAIL: expected scene $scene within $seconds s, last switch: ${last:-none}" >&2
     return 1
 }
 

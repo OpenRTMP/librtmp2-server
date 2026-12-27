@@ -63,19 +63,21 @@ trap cleanup EXIT
 
 SPAWN_PID=""
 publish() { # <name> <seconds>
+    local name=$1 seconds=$2
     ffmpeg -hide_banner -loglevel warning -re \
         -f lavfi -i "testsrc2=size=1280x720:rate=30" \
         -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
         -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 60 \
         -b:v 2000k -maxrate 2000k -bufsize 4000k -c:a aac -b:a 128k \
-        -t "$2" -f flv "$(interop_url rtmp publish)" >"$ARTIFACTS/$1.log" 2>&1 &
+        -t "$seconds" -f flv "$(interop_url rtmp publish)" >"$ARTIFACTS/$name.log" 2>&1 &
     SPAWN_PID=$!
     CHILD_PIDS+=("$SPAWN_PID")
 }
 view() { # <name> <seconds of media>
+    local name=$1 seconds=$2
     timeout -k 5 60 ffmpeg -hide_banner -loglevel warning \
-        -i "$(interop_url rtmp play)" -t "$2" -c copy -y -f flv "$ARTIFACTS/$1.flv" \
-        >"$ARTIFACTS/$1.log" 2>&1 &
+        -i "$(interop_url rtmp play)" -t "$seconds" -c copy -y -f flv "$ARTIFACTS/$name.flv" \
+        >"$ARTIFACTS/$name.log" 2>&1 &
     SPAWN_PID=$!
     CHILD_PIDS+=("$SPAWN_PID")
 }

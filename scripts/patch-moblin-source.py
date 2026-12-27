@@ -7,11 +7,8 @@ Every patch is a literal replacement: the Moblin commit is pinned, so the text
 is stable. A patch that no longer matches fails the job instead of being
 skipped silently.
 
-Usage: patch-moblin-source.py [--skip-missing] <Moblin checkout>
-
---skip-missing is for Moblin's moving main branch: a patch whose text is gone
-(upstream fixed or rewrote that code) is reported and skipped. The build that
-follows decides whether anything is still broken.
+Usage: patch-moblin-source.py <Moblin checkout>
+       patch-moblin-source.py --self-test
 """
 
 import contextlib
@@ -186,85 +183,75 @@ PATCHES = [
 ]
 
 
-def main(root: str, skip_missing: bool = False) -> int:
+def variants(rel: str, old: str, new: str) -> list[tuple[str, str]]:
+    """The patch, and for the audio unit its form for the other mixer startup."""
+    pairs = [(old, new)]
+    if rel == AUDIO_UNIT:
+        # Moblin changed its mixer startup from setRunning to updateMixerTimer.
+        pairs.append((old.replace(MIXER_START, MIXER_TIMER), new.replace(MIXER_START, MIXER_TIMER)))
+    return pairs
+
+
+def read(path: str) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path: str, text: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def main(root: str) -> int:
     for rel, old, new in PATCHES:
         path = os.path.join(root, rel)
-        text = ""
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-        alt_old = alt_new = None
-        if rel == AUDIO_UNIT:
-            # Moblin changed its mixer startup from setRunning to
-            # updateMixerTimer. Support both pinned revisions and recognize
-            # either already-patched form on a rerun.
-            alt_old = old.replace(
-                MIXER_START, MIXER_TIMER
-            )
-            alt_new = new.replace(
-                MIXER_START, MIXER_TIMER
-            )
-        if new in text or (alt_new is not None and alt_new in text):
+        text = read(path) if os.path.exists(path) else ""
+        pairs = variants(rel, old, new)
+        if any(after in text for _, after in pairs):
             print(f"{path}: already patched, skipped")
             continue
-        if alt_old is not None and alt_old in text:
-            old, new = alt_old, alt_new
-        if old not in text:
-            if skip_missing:
-                print(f"{path}: patch no longer applies, skipped")
-                continue
+        match = next((pair for pair in pairs if pair[0] in text), None)
+        if match is None:
             print(f"{path}: the expected text is gone; update the patch", file=sys.stderr)
             return 1
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text.replace(old, new, 1))
+        write(path, text.replace(*match, 1))
         print(f"{path}: patched")
     return 0
 
 
-def self_test() -> int:
+def patch_quietly(root: str) -> dict[str, str]:
+    """Patch the tree; returns the patched files."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        if main(root) != 0:
+            raise SystemExit("patch-moblin-source: self-test failed")
+    return {rel: read(os.path.join(root, rel)) for rel, _, _ in PATCHES}
+
+
+def self_test(variant: int) -> None:
     """Every patch is idempotent: a second run leaves the tree unchanged."""
-    for alternate_audio in (False, True):
-        with tempfile.TemporaryDirectory() as root:
-            by_file = {}
-            for rel, old, _new in PATCHES:
-                if rel == AUDIO_UNIT and alternate_audio:
-                    old = old.replace(
-                        MIXER_START, MIXER_TIMER
-                    )
-                by_file.setdefault(rel, []).append(old)
-            for rel, olds in by_file.items():
-                path = os.path.join(root, rel)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write("\n".join(olds) + "\n")
-            with contextlib.redirect_stdout(io.StringIO()):
-                if main(root) != 0:
-                    return 1
-            after_first = {}
-            for rel in by_file:
-                with open(os.path.join(root, rel), encoding="utf-8") as f:
-                    after_first[rel] = f.read()
-            with contextlib.redirect_stdout(io.StringIO()):
-                if main(root) != 0:
-                    return 1
-            for rel, text in after_first.items():
-                with open(os.path.join(root, rel), encoding="utf-8") as f:
-                    if f.read() != text:
-                        return 1
-            audio_text = after_first[AUDIO_UNIT]
-            if alternate_audio and "updateMixerTimer()" not in audio_text:
-                return 1
-    print("patch-moblin-source: self-test passed")
-    return 0
+    by_file = {}
+    for rel, old, new in PATCHES:
+        by_file.setdefault(rel, []).append(variants(rel, old, new)[variant if rel == AUDIO_UNIT else 0][0])
+    with tempfile.TemporaryDirectory() as root:
+        for rel, olds in by_file.items():
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write(path, "\n".join(olds) + "\n")
+        first = patch_quietly(root)
+        if patch_quietly(root) != first:
+            raise SystemExit("patch-moblin-source: a second run changed the tree")
+    if (MIXER_TIMER in first[AUDIO_UNIT]) != bool(variant):
+        raise SystemExit("patch-moblin-source: wrong mixer startup")
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--self-test"]:
-        raise SystemExit(self_test())
-    skip = "--skip-missing" in args
-    args = [a for a in args if a != "--skip-missing"]
+        self_test(0)
+        self_test(1)
+        print("patch-moblin-source: self-test passed")
+        raise SystemExit(0)
     if len(args) != 1:
         print(__doc__, file=sys.stderr)
         raise SystemExit(2)
-    raise SystemExit(main(args[0], skip))
+    raise SystemExit(main(args[0]))

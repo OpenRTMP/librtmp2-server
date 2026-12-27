@@ -39,6 +39,13 @@ def normal_route(route):
     return re.sub(r"\{[^}]*\}|<[^>]*>|:\w+", "{}", route)
 
 
+def table_routes(path):
+    """The routes named in the tables of one document."""
+    for line in path.read_text("utf-8").splitlines():
+        if line.startswith("|"):
+            yield from re.findall(r"`(?:[A-Z]+ )?(/(?:api|stats?|hls)\b[^`\s]*)`", line)
+
+
 def check_routes():
     router = set()
     for path in (ROOT / "src").rglob("*.rs"):
@@ -50,12 +57,9 @@ def check_routes():
         problems.append("the routes were not found in src/")
     text = "\n".join(p.read_text("utf-8") for p in CURRENT_DOCS)
     for path in CURRENT_DOCS:
-        for line in path.read_text("utf-8").splitlines():
-            if not line.startswith("|"):
-                continue
-            for route in re.findall(r"`(?:[A-Z]+ )?(/(?:api|stats?|hls)\b[^`\s]*)`", line):
-                if normal_route(route) not in router and not route.startswith("/hls/"):
-                    problems.append(f"{path.relative_to(ROOT)}: route {route} does not exist")
+        for route in table_routes(path):
+            if normal_route(route) not in router and not route.startswith("/hls/"):
+                problems.append(f"{path.relative_to(ROOT)}: route {route} does not exist")
     documented = {normal_route(r) for r in re.findall(r"/(?:api|stats?|hls)\b[^\s`\"')|]*", text)}
     for route in sorted(router):
         if not any(d == route or d.startswith(route.split("{}")[0]) for d in documented):

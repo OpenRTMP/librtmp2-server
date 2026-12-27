@@ -7,8 +7,9 @@ A small RTMP client on a raw socket, independent of librtmp2, so a mistake in
 that library cannot be repeated by the test. Every check opens its own
 connections and reads the bytes the server really sends.
 
-Usage: rtmp-conformance.py --rtmp HOST:PORT --http HOST:PORT --app APP
-                           --publish-key K --play-key K --unknown-key K
+Usage: rtmp-conformance.py --app APP --publish-key K --play-key K --unknown-key K
+
+The server listens on 127.0.0.1, port RTMP_PORT (environment, default 19350).
 
 Exit code 0 when every check passed, 1 otherwise.
 """
@@ -19,6 +20,7 @@ import struct
 import sys
 import time
 
+SERVER = ("127.0.0.1", int(os.environ.get("RTMP_PORT", "19350")))
 HANDSHAKE = 1536
 TIMEOUT = 5.0
 PUBLISH_START = "NetStream.Publish.Start"
@@ -101,8 +103,8 @@ def amf_all(data):
 # --- client -----------------------------------------------------------------
 
 class Client:
-    def __init__(self, addr, handshake=True):
-        self.sock = socket.create_connection(addr, TIMEOUT)
+    def __init__(self, handshake=True):
+        self.sock = socket.create_connection(SERVER, TIMEOUT)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.in_chunk = self.out_chunk = 128
         self.state = {}
@@ -164,34 +166,37 @@ class Client:
         payload = amf(name) + b"".join(amf(a) for a in args)
         self.message(COMMAND_AMF0, payload, stream, csid)
 
+    def chunk_header(self, timeout):
+        """Read one chunk header; returns the state of its chunk stream."""
+        first = self.recv(1, timeout)[0]
+        fmt, csid = first >> 6, first & 63
+        if csid == 0:
+            csid = 64 + self.recv(1)[0]
+        elif csid == 1:
+            low, high = self.recv(2)
+            csid = 64 + low + high * 256
+        st = self.state.setdefault(
+            csid, {"ts": 0, "delta": 0, "len": 0, "type": 0, "stream": 0, "buf": b"", "ext": False})
+        size = (11, 7, 3, 0)[fmt]
+        head = self.recv(size)
+        if size >= 3:
+            st["delta"] = int.from_bytes(head[:3], "big")
+            st["ext"] = st["delta"] == 0xFFFFFF
+        if size >= 7:
+            st["len"], st["type"] = int.from_bytes(head[3:6], "big"), head[6]
+        if size == 11:
+            st["stream"] = struct.unpack("<I", head[7:])[0]
+        if st["ext"]:
+            # A continuation chunk repeats the extended timestamp.
+            st["delta"] = struct.unpack(">I", self.recv(4))[0]
+        if not st["buf"]:
+            st["ts"] = st["delta"] if fmt == 0 else st["ts"] + st["delta"]
+        return st
+
     def read(self, timeout=TIMEOUT):
         """The next complete message as (type, stream, timestamp, payload)."""
         while True:
-            first = self.recv(1, timeout)[0]
-            fmt, csid = first >> 6, first & 63
-            if csid == 0:
-                csid = 64 + self.recv(1)[0]
-            elif csid == 1:
-                low, high = self.recv(2)
-                csid = 64 + low + high * 256
-            st = self.state.setdefault(
-                csid, {"ts": 0, "delta": 0, "len": 0, "type": 0, "stream": 0, "buf": b"", "ext": False})
-            size = (11, 7, 3, 0)[fmt]
-            head = self.recv(size)
-            fresh = not st["buf"]
-            if size >= 3:
-                value = int.from_bytes(head[:3], "big")
-                st["ext"] = value == 0xFFFFFF
-            if size >= 7:
-                st["len"], st["type"] = int.from_bytes(head[3:6], "big"), head[6]
-            if size == 11:
-                st["stream"] = struct.unpack("<I", head[7:])[0]
-            if st["ext"]:
-                value = struct.unpack(">I", self.recv(4))[0]
-            if size >= 3:
-                st["delta"] = value
-            if fresh:
-                st["ts"] = value if fmt == 0 else st["ts"] + st["delta"]
+            st = self.chunk_header(timeout)
             st["buf"] += self.recv(min(self.in_chunk, st["len"] - len(st["buf"])))
             if len(st["buf"]) < st["len"]:
                 continue
@@ -299,7 +304,7 @@ def check(description):
 
 @check("handshake: S0 is version 3 and S2 echoes C1")
 def handshake(cfg):
-    with Client(cfg.rtmp, handshake=False) as c:
+    with Client(handshake=False) as c:
         c1, s0, _, s2 = c.handshake()
         assert s0 == b"\x03", f"S0 {s0!r}"
         # Bytes 4..8 carry the time the server read C1, the rest is an echo.
@@ -309,14 +314,14 @@ def handshake(cfg):
 
 @check("handshake: C0 and C1 may arrive in small pieces")
 def handshake_split(cfg):
-    with Client(cfg.rtmp, handshake=False) as c:
+    with Client(handshake=False) as c:
         c.handshake(step=97)
         c.connect(cfg.app)
 
 
 @check("handshake: the first command may share a packet with C2")
 def handshake_pipelined(cfg):
-    with Client(cfg.rtmp, handshake=False) as c:
+    with Client(handshake=False) as c:
         c1 = bytes(8) + os.urandom(HANDSHAKE - 8)
         c.send(b"\x03" + c1)
         s1 = c.recv(1 + 2 * HANDSHAKE)[1:1 + HANDSHAKE]
@@ -329,7 +334,7 @@ def handshake_pipelined(cfg):
 
 @check("connect: window size, peer bandwidth and NetConnection.Connect.Success")
 def connect(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         values, seen = c.connect(cfg.app)
         types = {m[0] for m in seen}
         assert WINDOW_ACK in types, "no Window Acknowledgement Size"
@@ -340,7 +345,7 @@ def connect(cfg):
 
 @check("createStream: usable, distinct stream ids")
 def create_stream(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.connect(cfg.app)
         first, second = c.create_stream(), c.create_stream()
         assert first > 0 and second > 0 and first != second, (first, second)
@@ -348,7 +353,7 @@ def create_stream(cfg):
 
 @check("ping: the response repeats the request's timestamp")
 def ping(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.connect(cfg.app)
         stamp = struct.pack(">I", 0x01020304)
         c.message(USER_CONTROL, struct.pack(">H", PING_REQUEST) + stamp, csid=2)
@@ -358,7 +363,7 @@ def ping(cfg):
 
 @check("chunks: a control message may interleave a fragmented command")
 def interleaved(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         stamp = b"\x00\x00\x00\x2a"
         body = struct.pack(">H", PING_REQUEST) + stamp
         control = b"\x02" + bytes(3) + len(body).to_bytes(3, "big") + bytes([USER_CONTROL]) + bytes(4) + body
@@ -370,24 +375,24 @@ def interleaved(cfg):
 
 @check("publish: an unknown key is refused")
 def publish_unknown(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.publish(cfg.app, cfg.unknown_key)
         c.refused()
 
 
 @check("publish: the play key does not publish, the publish key does not play")
 def swapped_keys(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.publish(cfg.app, cfg.play_key)
         c.refused()
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.play(cfg.app, cfg.publish_key)
         c.refused()
 
 
 @check("publish: the key is only valid for its own application")
 def wrong_app(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.publish("another-app", cfg.publish_key)
         c.refused()
 
@@ -401,7 +406,7 @@ def media(c, stream, ts=0):
 @check("relay: a viewer gets the stream's bytes unchanged, small and large chunks")
 def relay(cfg):
     for chunk in (128, 65536):
-        with Client(cfg.rtmp) as pub, Client(cfg.rtmp) as viewer:
+        with Client() as pub, Client() as viewer:
             stream = pub.publish(cfg.app, cfg.publish_key, chunk)
             pub.status(PUBLISH_START)
             media(pub, stream)
@@ -429,13 +434,13 @@ def relay(cfg):
 
 @check("publish: a second publisher does not take over a live stream")
 def second_publisher(cfg):
-    with Client(cfg.rtmp) as first, Client(cfg.rtmp) as viewer:
+    with Client() as first, Client() as viewer:
         stream = first.publish(cfg.app, cfg.publish_key)
         first.status(PUBLISH_START)
         media(first, stream)
         viewer.play(cfg.app, cfg.play_key)
         viewer.status(PLAY_START)
-        with Client(cfg.rtmp) as second:
+        with Client() as second:
             second.publish(cfg.app, cfg.publish_key)
             second.refused()
         mark = INTER + b"after"
@@ -447,7 +452,7 @@ def second_publisher(cfg):
 @check("publish: the same key works again right after a disconnect")
 def republish(cfg):
     for _ in range(5):
-        with Client(cfg.rtmp) as c:
+        with Client() as c:
             stream = c.publish(cfg.app, cfg.publish_key)
             c.status(PUBLISH_START)
             media(c, stream)
@@ -456,7 +461,7 @@ def republish(cfg):
 
 @check("acknowledgement: sent once the announced window is full")
 def acknowledgement(cfg):
-    with Client(cfg.rtmp) as c:
+    with Client() as c:
         c.connect(cfg.app)
         c.message(WINDOW_ACK, struct.pack(">I", 5000), csid=2)
         stream = c.create_stream()
@@ -484,7 +489,7 @@ def malformed():
 
 @check("malformed input: the server survives and a live stream is not disturbed")
 def malformed_input(cfg):
-    with Client(cfg.rtmp) as pub, Client(cfg.rtmp) as viewer:
+    with Client() as pub, Client() as viewer:
         stream = pub.publish(cfg.app, cfg.publish_key)
         pub.status(PUBLISH_START)
         media(pub, stream)
@@ -492,7 +497,7 @@ def malformed_input(cfg):
         viewer.status(PLAY_START)
         open_clients = []
         for i, (what, handshake_first, data) in enumerate(malformed()):
-            c = Client(cfg.rtmp, handshake=handshake_first)
+            c = Client(handshake=handshake_first)
             open_clients.append(c)
             try:
                 c.send(data)
@@ -506,14 +511,14 @@ def malformed_input(cfg):
                 raise AssertionError(f"after '{what}': {e}") from e
         for c in open_clients:
             c.sock.close()
-        health(cfg)
+        health()
     time.sleep(0.5)
 
 
 @check("idle: a connection that never authenticates is closed")
 def idle(cfg):
     # The server under test runs with RTMP_IDLE_TIMEOUT_SECS=5.
-    with Client(cfg.rtmp) as c, socket.create_connection(cfg.rtmp) as silent:
+    with Client() as c, socket.create_connection(SERVER) as silent:
         c.connect(cfg.app)
         try:
             c.closed_within(20)
@@ -529,19 +534,13 @@ def idle(cfg):
         assert data == b"", data
 
 
-def health(cfg):
+def health():
     """The server still accepts a connection and completes a handshake."""
-    Client(cfg.rtmp).sock.close()
-
-
-def addr(value):
-    host, port = value.rsplit(":", 1)
-    return host, int(port)
+    Client().sock.close()
 
 
 def main():
     p = argparse.ArgumentParser(description="RTMP conformance checks")
-    p.add_argument("--rtmp", type=addr, required=True)
     p.add_argument("--app", required=True)
     p.add_argument("--publish-key", required=True)
     p.add_argument("--play-key", required=True)
@@ -552,7 +551,7 @@ def main():
     for description, fn in CHECKS:
         try:
             fn(cfg)
-            health(cfg)
+            health()
         except Exception as e:  # noqa: BLE001 - every failure is a red check
             failed += 1
             print(f"FAIL {description}\n     {type(e).__name__}: {e}", flush=True)
