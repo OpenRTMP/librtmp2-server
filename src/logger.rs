@@ -164,7 +164,7 @@ fn sanitize_for_log(msg: &str) -> String {
 }
 
 fn write_line(level: Level, prefix: &str, msg: &str) {
-    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let now = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S");
     let safe_msg = sanitize_for_log(msg);
     let line = format!("[{now}] {prefix} {safe_msg}\n");
     let mut guard = FILE.lock();

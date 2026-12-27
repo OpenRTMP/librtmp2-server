@@ -12,11 +12,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # Both are unmaintained, neither has a known vulnerability.
-    { id = "RUSTSEC-2026-0543", reason = "chrono formats the log timestamps (src/logger.rs)" },
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile reads the cluster certificates (src/cluster/security.rs)" },
-]
 
 [licenses]
 version = 2
