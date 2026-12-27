@@ -261,18 +261,8 @@ impl ClusterConfig {
         Self::load_from_kv(|k| map.get(k).cloned())
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        if self.node_id == 0 {
-            return Err(
-                "CLUSTER_NODE_ID must be a positive integer when CLUSTER_ENABLED=true".into(),
-            );
-        }
-        if !is_valid_cluster_secret(&self.secret) {
-            return Err(
-                "CLUSTER_SECRET must be 32-256 ASCII alphanumeric characters, '-' or '_' when CLUSTER_ENABLED=true"
-                    .into(),
-            );
-        }
+    /// `CLUSTER_NODE_NAME` and `CLUSTER_NODE_TIMEOUT_MS`.
+    fn validate_node_settings(&self) -> Result<(), String> {
         if let Some(name) = self.node_name.as_deref()
             && !is_valid_node_name(name)
         {
@@ -292,6 +282,22 @@ impl ClusterConfig {
                     .into(),
             );
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.node_id == 0 {
+            return Err(
+                "CLUSTER_NODE_ID must be a positive integer when CLUSTER_ENABLED=true".into(),
+            );
+        }
+        if !is_valid_cluster_secret(&self.secret) {
+            return Err(
+                "CLUSTER_SECRET must be 32-256 ASCII alphanumeric characters, '-' or '_' when CLUSTER_ENABLED=true"
+                    .into(),
+            );
+        }
+        self.validate_node_settings()?;
         validate_bind_addrs(&self.bind, &self.media_bind)?;
         // Peers dial the advertised addresses through
         // `validate_cluster_peer_addr`, which parses a `SocketAddr` and rejects
