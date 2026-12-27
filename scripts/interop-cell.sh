@@ -9,8 +9,8 @@
 # <client>    ffmpeg-pub | obs | gst-pub | ffmpeg-play | gst-play | vlc-play |
 #             rtmpdump-play
 # <transport> rtmp | rtmps
-# <profile>   default | low-bitrate | high-bitrate | hevc | rejected |
-#             late-join | multi-player
+# <profile>   default | low-bitrate | high-bitrate | hevc | av1 | rejected |
+#             late-join | multi-player | cross-transport
 #
 # Each cell starts a real librtmp2-server on a fresh database, provisions a
 # stream through the HTTP API, drives one real client, and asserts the
@@ -65,9 +65,10 @@ case "$PROFILE" in
     default) ;;
     low-bitrate) W=640 H=360 KBPS=400 MIN_KBPS=80 ;;
     high-bitrate) W=1920 H=1080 KBPS=8000 MIN_KBPS=1500 ;;
-    hevc) KBPS=1500 MIN_KBPS=200 DURATION=15 ;;
+    hevc) KBPS=1500 MIN_KBPS=200 DURATION=30 ;;
+    av1) W=640 H=360 KBPS=1000 MIN_KBPS=100 DURATION=30 ;;
     rejected) W=640 H=360 KBPS=1000 DURATION=10 ;;
-    late-join) DURATION=40 ;;
+    late-join | cross-transport) DURATION=40 ;;
     multi-player) DURATION=40 ;;
     *) echo "unknown profile: $PROFILE" >&2; exit 2 ;;
 esac
@@ -88,15 +89,18 @@ spawn() {
 # --- publisher commands ---------------------------------------------------
 
 publish_ffmpeg() { # <url> <log>
-    local url=$1 log=$2 codec=( -c:v libx264 -preset veryfast -tune zerolatency )
+    local url=$1 log=$2 peak=$KBPS codec=( -c:v libx264 -preset veryfast -tune zerolatency )
     if [[ "$PROFILE" == hevc ]]; then
         codec=( -c:v libx265 -preset ultrafast -x265-params log-level=error )
+    elif [[ "$PROFILE" == av1 ]]; then
+        # SVT-AV1 wants a peak rate above the target.
+        codec=( -c:v libsvtav1 -preset 12 ) peak=$((KBPS * 2))
     fi
     spawn "$log" timeout -k 5 "$((DURATION + 15))" ffmpeg -hide_banner -loglevel warning -re \
         -f lavfi -i "testsrc2=size=${W}x${H}:rate=${FPS}" \
         -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
         "${codec[@]}" -pix_fmt yuv420p -g $((FPS * 2)) \
-        -b:v "${KBPS}k" -maxrate "${KBPS}k" -bufsize "$((KBPS * 2))k" \
+        -b:v "${KBPS}k" -maxrate "${peak}k" -bufsize "$((KBPS * 2))k" \
         -c:a aac -b:a 128k -ar 48000 \
         -t "$DURATION" -f flv "$url"
 }
@@ -267,6 +271,20 @@ start_player() { # <client> <url> <out-prefix> <log>
 
 # --- scenarios ------------------------------------------------------------
 
+# The enhanced-RTMP profiles: the server must have recognized the codec.
+assert_codec() {
+    local want
+    case "$PROFILE" in
+        hevc) want=hvc1 ;;
+        av1) want=av01 ;;
+        *) return 0 ;;
+    esac
+    if [[ "${INTEROP_CODEC:-}" != "$want" ]]; then
+        echo "FAIL: the publisher was detected as '${INTEROP_CODEC:-}', not $want" >&2
+        return 1
+    fi
+}
+
 run_publish() {
     local url pid rc wait_live=25
     if [[ "$PROFILE" == rejected ]]; then
@@ -302,17 +320,16 @@ run_publish() {
     rc=0
     wait "$pid" || rc=$?
     echo "client exit=$rc"
-    if [[ "$PROFILE" == hevc ]]; then
-        case "${INTEROP_CODEC:-}" in
-            hvc1) ;;
-            *) echo "FAIL: HEVC publisher was detected as '${INTEROP_CODEC}', not hvc1" >&2; return 1 ;;
-        esac
-    fi
+    assert_codec
 }
 
 run_play() {
     local pub_url url pub_pid pid i count=1
-    pub_url=$(interop_url "$TRANSPORT" publish)
+    local pub_transport=$TRANSPORT
+    if [[ "$PROFILE" == cross-transport ]]; then
+        if [[ "$TRANSPORT" == rtmp ]]; then pub_transport=rtmps; else pub_transport=rtmp; fi
+    fi
+    pub_url=$(interop_url "$pub_transport" publish)
     url=$(interop_url "$TRANSPORT" play)
     interop_log "ffmpeg publishes to $pub_url"
     publish_ffmpeg "$pub_url" "$ARTIFACTS/publisher.log"
