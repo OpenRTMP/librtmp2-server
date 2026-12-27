@@ -1,0 +1,40 @@
+# cargo-deny: licenses, security advisories, duplicate and wildcard
+# dependencies, and allowed sources. Runs in .github/workflows/supply-chain.yml.
+
+[graph]
+# The Linux targets of the release binaries and the Docker image.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # Both are unmaintained, neither has a known vulnerability.
+    { id = "RUSTSEC-2026-0543", reason = "chrono formats the log timestamps (src/logger.rs)" },
+    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile reads the cluster certificates (src/cluster/security.rs)" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
