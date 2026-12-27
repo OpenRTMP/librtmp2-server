@@ -125,6 +125,11 @@ pub struct NodeReleaseError {
     pub error: CoordError,
 }
 
+/// Name of a node in the API: its configured name, or `node-<id>`.
+fn display_name(id: NodeId, name: Option<&str>) -> String {
+    name.map_or_else(|| format!("node-{id}"), str::to_owned)
+}
+
 /// Resolve control/media addresses from a heartbeat payload.
 ///
 /// With mTLS, the authenticated peer is bound to its certificate identity, so
@@ -392,7 +397,7 @@ impl ClusterManager {
         .await
         .map_err(|e| format!("raft new: {e}"))?;
 
-        let health = HealthTracker::new(config.heartbeat);
+        let health = HealthTracker::new(config.peer_timeout());
         let admission = AdmissionController::new(config.clone(), Arc::clone(&health));
         let ownership = Arc::new(OwnershipTracker::new());
         ownership.hydrate_from(&db.stream_owner_list());
@@ -1443,6 +1448,11 @@ impl ClusterManager {
             info.load,
             ctrl.clone(),
             media_a.clone(),
+        );
+        self.health.set_peer_name(
+            info.node_id,
+            info.node_name
+                .filter(|name| super::config::is_valid_node_name(name)),
         );
         if self.config.tls_enabled
             && let (Some(c), Some(m)) = (ctrl.as_ref(), media_a.as_ref())
@@ -3329,7 +3339,9 @@ impl ClusterManager {
             let health = self.health.local().as_str().to_string();
             let load = self.admission.current_load();
             let tls = self.tls_client.clone();
-            let heartbeat_timeout = network::heartbeat_roundtrip_timeout(self.config.heartbeat);
+            let node_name = self.config.node_name.clone();
+            let heartbeat_timeout =
+                network::heartbeat_roundtrip_timeout(self.config.peer_timeout());
             let futs = peers.into_iter().map(|(id, ctrl, _)| {
                 let secret = secret.clone();
                 let advertise = advertise.clone();
@@ -3337,6 +3349,7 @@ impl ClusterManager {
                 let health = health.clone();
                 let stream_players = stream_players.clone();
                 let viewer_players = viewer_players.clone();
+                let node_name = node_name.clone();
                 let tls = tls.clone();
                 async move {
                     let result = network::send_heartbeat_with_timeout(
@@ -3352,6 +3365,7 @@ impl ClusterManager {
                             players: local_players,
                             stream_players,
                             viewer_players,
+                            node_name,
                         },
                         tls,
                         heartbeat_timeout,
@@ -3388,7 +3402,7 @@ impl ClusterManager {
             // heartbeat fan-out delays the next cycle past the health tracker's
             // miss limit, so a healthy peer would be marked DOWN.
             if is_leader {
-                let grace = self.config.heartbeat.saturating_mul(5);
+                let grace = self.config.ownership_release_grace();
                 for id in self.health.peers_ready_for_ownership_release(grace) {
                     crate::log_info!("Cluster: node {id} DOWN for {:?} — releasing owners", grace);
                     match self.release_owners_for_node_with_fence(id) {
@@ -3577,7 +3591,7 @@ impl ClusterManager {
             "enabled": true,
             "cluster_id": self.cluster_id(),
             "node_id": m.node_id,
-            "node_name": format!("node-{}", m.node_id),
+            "node_name": display_name(m.node_id, self.config.node_name.as_deref()),
             "role": if m.is_leader { "leader" } else if self.health.local() == NodeHealthState::Learner {
                 "learner"
             } else {
@@ -3657,7 +3671,7 @@ impl ClusterManager {
         let local_state = self.health.local();
         let mut out = vec![NodeInfo {
             id: self.config.node_id,
-            name: format!("node-{}", self.config.node_id),
+            name: display_name(self.config.node_id, self.config.node_name.as_deref()),
             role: if m.is_leader {
                 "leader".into()
             } else if local_state == NodeHealthState::Learner {
@@ -3708,7 +3722,7 @@ impl ClusterManager {
                 .unwrap_or((0, 0));
             out.push(NodeInfo {
                 id,
-                name: format!("node-{id}"),
+                name: display_name(id, peer.name.as_deref()),
                 role: if Some(id) == m.leader_id {
                     "leader".into()
                 } else if peer.state == NodeHealthState::Learner || !is_voter {
@@ -4282,6 +4296,7 @@ mod tests {
             players: 0,
             stream_players: Vec::new(),
             viewer_players: Vec::new(),
+            node_name: None,
         }
     }
 
@@ -5249,6 +5264,53 @@ mod tests {
                     .any(|(node, _)| *node == 2)
             })
             .await
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn node_names_and_timeout_from_the_configuration_are_used() {
+        let n = bootstrap(1, |c| {
+            c.node_name = Some("fra-1".into());
+            c.node_timeout = Some(Duration::from_millis(1000));
+        })
+        .await;
+        let m = &n.mgr;
+        add_dead_learner(m, 5, true).await;
+        let name_of = |id| {
+            m.nodes_info()
+                .into_iter()
+                .find(|node| node.id == id)
+                .map(|node| node.name)
+        };
+        assert_eq!(m.cluster_status_json()["node_name"], "fra-1");
+        assert_eq!(m.health_cluster_block()["node_name"], "fra-1");
+        assert_eq!(name_of(1).as_deref(), Some("fra-1"));
+        assert_eq!(name_of(5).as_deref(), Some("node-5"));
+
+        let announce = |name: Option<&str>| {
+            let mut hb = heartbeat(5, "READY");
+            hb.node_name = name.map(str::to_owned);
+            m.note_peer_heartbeat(hb);
+        };
+        announce(Some("vie-5"));
+        assert_eq!(name_of(5).as_deref(), Some("vie-5"));
+        // A name that is not fit for display falls back to the node id.
+        announce(Some("bad\nname"));
+        assert_eq!(name_of(5).as_deref(), Some("node-5"));
+
+        // Silent for longer than the 1 s timeout (2 s without the setting).
+        announce(None);
+        let seen = Instant::now();
+        assert!(
+            wait_until(Duration::from_secs(5), || {
+                m.health().peer_state(5) == Some(NodeHealthState::Down)
+            })
+            .await
+        );
+        let after = seen.elapsed();
+        assert!(
+            (Duration::from_millis(950)..Duration::from_millis(1900)).contains(&after),
+            "DOWN after {after:?}"
         );
     }
 

@@ -21,9 +21,6 @@ CURRENT_DOCS = [p for p in DOCS if p.name != "CHANGELOG.md"]
 UNDOCUMENTED = {
     # Lets tests build a cluster on one machine, not meant for operators.
     "CLUSTER_ALLOW_LOOPBACK_PEER_ADDRS",
-    # Accepted, but without effect so far.
-    "CLUSTER_NODE_NAME",
-    "CLUSTER_NODE_TIMEOUT_MS",
 }
 
 problems = []

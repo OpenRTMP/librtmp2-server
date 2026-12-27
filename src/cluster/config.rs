@@ -45,6 +45,8 @@ impl BandwidthMode {
 pub struct ClusterConfig {
     pub enabled: bool,
     pub node_id: u64,
+    /// Display name in the API and the panel; `node-<id>` when unset.
+    pub node_name: Option<String>,
     pub bind: String,
     pub media_bind: String,
     pub bootstrap: bool,
@@ -57,6 +59,9 @@ pub struct ClusterConfig {
     pub tls_key_file: PathBuf,
     pub tls_ca_file: PathBuf,
     pub heartbeat: Duration,
+    /// Silence after which a peer counts as DOWN. Unset: derived from
+    /// `heartbeat`, see [`Self::peer_timeout`].
+    pub node_timeout: Option<Duration>,
     pub capacity: f64,
     pub drain_threshold: f64,
     pub resume_threshold: f64,
@@ -87,6 +92,7 @@ impl Default for ClusterConfig {
         Self {
             enabled: false,
             node_id: 0,
+            node_name: None,
             bind: "0.0.0.0:1940".to_string(),
             media_bind: "0.0.0.0:1941".to_string(),
             bootstrap: false,
@@ -98,6 +104,7 @@ impl Default for ClusterConfig {
             tls_key_file: PathBuf::new(),
             tls_ca_file: PathBuf::new(),
             heartbeat: Duration::from_millis(500),
+            node_timeout: None,
             capacity: 1.0,
             drain_threshold: 0.85,
             resume_threshold: 0.70,
@@ -114,6 +121,23 @@ impl Default for ClusterConfig {
             allow_loopback_peer_addrs: false,
         }
     }
+}
+
+/// Longest accepted `CLUSTER_NODE_NAME`, in characters.
+const MAX_NODE_NAME_CHARS: usize = 64;
+
+/// Whether `name` can be shown as a node's display name. Also applied to the
+/// names peers announce in their heartbeats.
+pub fn is_valid_node_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= MAX_NODE_NAME_CHARS
+        && !name.chars().any(char::is_control)
+}
+
+/// The peer timeout without `CLUSTER_NODE_TIMEOUT_MS`: several missed
+/// heartbeats, and at least 2 s.
+pub fn default_peer_timeout(heartbeat: Duration) -> Duration {
+    heartbeat.saturating_mul(5).max(Duration::from_secs(2))
 }
 
 fn is_valid_cluster_secret(secret: &str) -> bool {
@@ -249,6 +273,25 @@ impl ClusterConfig {
                     .into(),
             );
         }
+        if let Some(name) = self.node_name.as_deref()
+            && !is_valid_node_name(name)
+        {
+            return Err(format!(
+                "CLUSTER_NODE_NAME must be 1-{MAX_NODE_NAME_CHARS} characters without control characters"
+            ));
+        }
+        // A heartbeat may take half the timeout (see
+        // `network::heartbeat_roundtrip_timeout`); with less than three
+        // intervals a single slow one would mark a healthy peer DOWN.
+        if let Some(timeout) = self.node_timeout
+            && (timeout < self.heartbeat.saturating_mul(3).max(Duration::from_secs(1))
+                || timeout > Duration::from_secs(600))
+        {
+            return Err(
+                "CLUSTER_NODE_TIMEOUT_MS must be 1000-600000 and at least three times CLUSTER_HEARTBEAT_MS"
+                    .into(),
+            );
+        }
         validate_bind_addrs(&self.bind, &self.media_bind)?;
         // Peers dial the advertised addresses through
         // `validate_cluster_peer_addr`, which parses a `SocketAddr` and rejects
@@ -348,6 +391,20 @@ impl ClusterConfig {
             return Err("CLUSTER_MEDIA_MAX_AGE_MS must be 0 (default) or 100–600000".into());
         }
         Ok(())
+    }
+
+    /// Silence after which a peer counts as DOWN.
+    pub fn peer_timeout(&self) -> Duration {
+        self.node_timeout
+            .unwrap_or_else(|| default_peer_timeout(self.heartbeat))
+    }
+
+    /// How long a peer stays DOWN before the leader releases its streams.
+    /// The peer needs this time to notice its own isolation, so a short
+    /// `node_timeout` does not shorten it, but a long one extends it.
+    pub fn ownership_release_grace(&self) -> Duration {
+        let grace = self.heartbeat.saturating_mul(5);
+        self.node_timeout.map_or(grace, |t| t.max(grace))
     }
 
     pub fn control_socket_addr(&self) -> Result<SocketAddr, String> {
@@ -531,12 +588,18 @@ fn apply_cluster_kv(cfg: &mut ClusterConfig, key: &str, val: &str) -> Result<(),
             }
         }
         "CLUSTER_NODE_TIMEOUT_MS" => {
-            // Reserved for peer DOWN detection; currently derived as 5× heartbeat.
-            let _ = val;
+            cfg.node_timeout = if val.is_empty() {
+                None
+            } else {
+                let ms = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("{key} must be a number of milliseconds, got '{val}'"))?;
+                Some(Duration::from_millis(ms))
+            };
         }
         "CLUSTER_NODE_NAME" => {
-            // Display name optional; node_id remains authoritative.
-            let _ = val;
+            // Display only; node_id remains authoritative.
+            cfg.node_name = Some(val.trim().to_string()).filter(|name| !name.is_empty());
         }
         "CLUSTER_CAPACITY" => {
             if let Ok(v) = val.parse::<f64>() {
@@ -1050,5 +1113,59 @@ mod tests {
         assert_eq!(cfg.resume_at_mbps, Some(500.0));
         assert!((cfg.drain_threshold - 0.8).abs() < f64::EPSILON);
         assert!((cfg.resume_threshold - 0.5).abs() < f64::EPSILON);
+    }
+
+    fn enabled_with(pairs: &[(&'static str, &'static str)]) -> Result<ClusterConfig, String> {
+        let mut map = HashMap::from([
+            ("CLUSTER_ENABLED", "true"),
+            ("CLUSTER_NODE_ID", "1"),
+            ("CLUSTER_BOOTSTRAP", "true"),
+            ("CLUSTER_SECRET", "0123456789abcdef0123456789abcdef"),
+        ]);
+        map.extend(pairs.iter().copied());
+        ClusterConfig::load_from_kv(|k| map.get(k).map(|s| (*s).to_string()))
+    }
+
+    #[test]
+    fn node_name_is_trimmed_and_checked() {
+        assert_eq!(enabled_with(&[]).unwrap().node_name, None);
+        let named = |name| enabled_with(&[("CLUSTER_NODE_NAME", name)]);
+        assert_eq!(
+            named(" fra-1 ").unwrap().node_name.as_deref(),
+            Some("fra-1")
+        );
+        assert_eq!(named("  ").unwrap().node_name, None);
+        assert!(
+            named("a\u{1b}[31mb")
+                .unwrap_err()
+                .contains("CLUSTER_NODE_NAME")
+        );
+        assert!(is_valid_node_name(&"ä".repeat(64)));
+        assert!(!is_valid_node_name(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn node_timeout_sets_the_peer_timeout() {
+        let unset = enabled_with(&[]).unwrap();
+        assert_eq!(unset.peer_timeout(), Duration::from_millis(2500));
+        assert_eq!(unset.ownership_release_grace(), Duration::from_millis(2500));
+
+        let timeout = |ms| enabled_with(&[("CLUSTER_NODE_TIMEOUT_MS", ms)]);
+        let long = timeout("8000").unwrap();
+        assert_eq!(long.peer_timeout(), Duration::from_secs(8));
+        assert_eq!(long.ownership_release_grace(), Duration::from_secs(8));
+        // A short timeout detects faster but releases ownership no earlier.
+        let short = timeout("1500").unwrap();
+        assert_eq!(short.peer_timeout(), Duration::from_millis(1500));
+        assert_eq!(short.ownership_release_grace(), Duration::from_millis(2500));
+
+        for bad in ["1499", "999", "0", "600001", "-1", "5s"] {
+            assert!(
+                timeout(bad)
+                    .unwrap_err()
+                    .contains("CLUSTER_NODE_TIMEOUT_MS"),
+                "{bad}"
+            );
+        }
     }
 }

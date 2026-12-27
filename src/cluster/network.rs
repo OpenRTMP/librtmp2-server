@@ -23,6 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::cluster::config::default_peer_timeout;
 use crate::cluster::raft::{NodeId, Raft, TypeConfig, typ};
 use crate::cluster::security::{
     auth_nonce, auth_response, node_id_from_peer_certs, secrets_equal, verify_tls_node_identity,
@@ -305,6 +306,10 @@ pub enum ControlMessage {
         /// Per-viewer (play-key) active player counts `(viewer_id, count)`.
         #[serde(default)]
         viewer_players: Vec<(String, u64)>,
+        /// Display name (`CLUSTER_NODE_NAME`); absent when unset and from
+        /// nodes that do not know the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_name: Option<String>,
     },
     /// Follower-forwarded durable mutation (`ClusterCommand` as JSON).
     ClientWrite {
@@ -740,6 +745,7 @@ pub struct HeartbeatInfo {
     pub players: u64,
     pub stream_players: Vec<(String, u64)>,
     pub viewer_players: Vec<(String, u64)>,
+    pub node_name: Option<String>,
 }
 
 /// Wiring shared by every control-plane listener entry point.
@@ -1173,6 +1179,7 @@ async fn handle_authenticated_control_conn<S: AsyncRead + AsyncWrite + Unpin>(
             players,
             stream_players,
             viewer_players,
+            node_name,
         } => {
             // Bind heartbeats to the authenticated peer — a secret-holder must
             // not rewrite another member's addrs by spoofing node_id.
@@ -1189,6 +1196,7 @@ async fn handle_authenticated_control_conn<S: AsyncRead + AsyncWrite + Unpin>(
                 players,
                 stream_players,
                 viewer_players,
+                node_name,
             });
             ControlMessage::AdminOk
         }
@@ -1614,16 +1622,16 @@ pub async fn send_topology(
 /// on a link with more than ~70 ms RTT: the peer stopped refreshing
 /// `last_seen`, was marked DOWN, lost its stream ownership and could cost the
 /// cluster its quorum even though the link was healthy. Scale the budget with
-/// the configured heartbeat interval instead, and keep it comfortably below
-/// the health tracker's miss limit (`heartbeat * 5`, at least 2s) so a peer
-/// that answers within the budget is never marked DOWN and one slow peer
-/// cannot spend the whole window.
-pub fn heartbeat_roundtrip_timeout(heartbeat: Duration) -> Duration {
-    let miss_limit = heartbeat.saturating_mul(5).max(Duration::from_secs(2));
-    // Half the miss limit: the whole fan-out waits for its slowest peer, so
+/// the peer timeout ([`ClusterConfig::peer_timeout`]) instead, and keep it
+/// comfortably below it so a peer that answers within the budget is never
+/// marked DOWN and one slow peer cannot spend the whole window.
+///
+/// [`ClusterConfig::peer_timeout`]: super::config::ClusterConfig::peer_timeout
+pub fn heartbeat_roundtrip_timeout(peer_timeout: Duration) -> Duration {
+    // Half the peer timeout: the whole fan-out waits for its slowest peer, so
     // a single unreachable peer must not be able to consume the entire
-    // budget and delay every other peer's heartbeat past the miss limit.
-    (miss_limit / 2)
+    // budget and delay every other peer's heartbeat past it.
+    (peer_timeout / 2)
         .max(Duration::from_millis(500))
         .min(ROUNDTRIP_TIMEOUT)
 }
@@ -1646,6 +1654,7 @@ pub(crate) struct HeartbeatPayload {
     pub players: u64,
     pub stream_players: Vec<(String, u64)>,
     pub viewer_players: Vec<(String, u64)>,
+    pub node_name: Option<String>,
 }
 
 /// Send a heartbeat to a peer with the default round-trip budget.
@@ -1681,9 +1690,10 @@ pub async fn send_heartbeat(
             players,
             stream_players,
             viewer_players,
+            node_name: None,
         },
         tls_client,
-        heartbeat_roundtrip_timeout(DEFAULT_HEARTBEAT_INTERVAL),
+        heartbeat_roundtrip_timeout(default_peer_timeout(DEFAULT_HEARTBEAT_INTERVAL)),
     )
     .await
     {
@@ -1720,6 +1730,7 @@ pub(crate) async fn send_heartbeat_with_timeout(
                 players: payload.players,
                 stream_players: payload.stream_players,
                 viewer_players: payload.viewer_players,
+                node_name: payload.node_name,
             },
         )
         .await
@@ -2631,9 +2642,10 @@ mod tests {
                     players: 2,
                     stream_players: vec![("s".into(), 2)],
                     viewer_players: vec![("v".into(), 1)],
+                    node_name: Some("fra-1".into()),
                 },
                 None,
-                heartbeat_roundtrip_timeout(Duration::from_millis(500)),
+                heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_millis(500))),
             )
             .await
             .is_ok()
@@ -2652,9 +2664,10 @@ mod tests {
                     players: 0,
                     stream_players: Vec::new(),
                     viewer_players: Vec::new(),
+                    node_name: None,
                 },
                 None,
-                heartbeat_roundtrip_timeout(Duration::from_millis(500)),
+                heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_millis(500))),
             )
             .await
             .is_err()
@@ -2665,6 +2678,7 @@ mod tests {
             assert_eq!(hbs[0].node_id, 2);
             assert_eq!(hbs[0].players, 2);
             assert_eq!(hbs[0].stream_players, vec![("s".to_string(), 2)]);
+            assert_eq!(hbs[0].node_name.as_deref(), Some("fra-1"));
         }
 
         // Wrong secret: the client reports an auth failure.
@@ -2693,8 +2707,8 @@ mod tests {
             Duration::from_secs(1),
             Duration::from_secs(5),
         ] {
-            let budget = heartbeat_roundtrip_timeout(heartbeat);
-            let miss_limit = heartbeat.saturating_mul(5).max(Duration::from_secs(2));
+            let miss_limit = default_peer_timeout(heartbeat);
+            let budget = heartbeat_roundtrip_timeout(miss_limit);
             assert!(
                 budget < miss_limit,
                 "the budget {budget:?} must stay below the miss limit {miss_limit:?}"
@@ -2710,8 +2724,8 @@ mod tests {
         }
         // A longer interval buys a longer budget.
         assert!(
-            heartbeat_roundtrip_timeout(Duration::from_secs(2))
-                > heartbeat_roundtrip_timeout(Duration::from_millis(500))
+            heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_secs(2)))
+                > heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_millis(500)))
         );
     }
 
@@ -2740,6 +2754,7 @@ mod tests {
             players: 0,
             stream_players: Vec::new(),
             viewer_players: Vec::new(),
+            node_name: None,
         }
     }
 
@@ -2756,7 +2771,7 @@ mod tests {
                 1,
                 heartbeat_payload(),
                 None,
-                heartbeat_roundtrip_timeout(Duration::from_millis(500)),
+                heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_millis(500))),
             )
             .await
             .is_ok()
@@ -2769,7 +2784,7 @@ mod tests {
             1,
             heartbeat_payload(),
             None,
-            heartbeat_roundtrip_timeout(Duration::from_millis(500)),
+            heartbeat_roundtrip_timeout(default_peer_timeout(Duration::from_millis(500))),
         )
         .await
         .unwrap_err();
