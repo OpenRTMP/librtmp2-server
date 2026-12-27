@@ -1622,11 +1622,11 @@ pub async fn send_topology(
 /// on a link with more than ~70 ms RTT: the peer stopped refreshing
 /// `last_seen`, was marked DOWN, lost its stream ownership and could cost the
 /// cluster its quorum even though the link was healthy. Scale the budget with
-/// the peer timeout ([`ClusterConfig::peer_timeout`]) instead, and keep it
+/// the peer timeout ([`ClusterConfig::heartbeat_budget_timeout`]) instead, and keep it
 /// comfortably below it so a peer that answers within the budget is never
 /// marked DOWN and one slow peer cannot spend the whole window.
 ///
-/// [`ClusterConfig::peer_timeout`]: super::config::ClusterConfig::peer_timeout
+/// [`ClusterConfig::heartbeat_budget_timeout`]: super::config::ClusterConfig::heartbeat_budget_timeout
 pub fn heartbeat_roundtrip_timeout(peer_timeout: Duration) -> Duration {
     // Half the peer timeout: the whole fan-out waits for its slowest peer, so
     // a single unreachable peer must not be able to consume the entire

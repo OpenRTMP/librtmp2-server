@@ -224,6 +224,11 @@ intervals, or `CLUSTER_NODE_TIMEOUT_MS` if that is longer. Raise the timeout on
 links with outages of a few seconds; the takeover of a failed node's streams
 then takes correspondingly longer.
 
+Set or change the timeout only when every node runs a version that applies it
+(see the changelog), and then restart the nodes shortly after each other. Until
+the values match, a node with a shorter timeout can release the streams of a
+peer that still counts itself as connected.
+
 Admission hysteresis uses drain/resume thresholds so load flaps do not flip
 ingress eligibility rapidly.
 

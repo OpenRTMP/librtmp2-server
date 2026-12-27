@@ -405,6 +405,14 @@ impl ClusterConfig {
             .unwrap_or_else(|| default_peer_timeout(self.heartbeat))
     }
 
+    /// Peer timeout that the round-trip budget of a heartbeat derives from. A
+    /// round waits for its slowest peer, so a long `node_timeout` must not
+    /// extend it: the healthy peers would get their heartbeats too late.
+    pub fn heartbeat_budget_timeout(&self) -> Duration {
+        self.peer_timeout()
+            .min(default_peer_timeout(self.heartbeat))
+    }
+
     /// How long a peer stays DOWN before the leader releases its streams.
     /// The peer needs this time to notice its own isolation, so a short
     /// `node_timeout` does not shorten it, but a long one extends it.
@@ -1160,10 +1168,19 @@ mod tests {
         let long = timeout("8000").unwrap();
         assert_eq!(long.peer_timeout(), Duration::from_secs(8));
         assert_eq!(long.ownership_release_grace(), Duration::from_secs(8));
+        // One unreachable peer must not delay the heartbeats to the others.
+        assert_eq!(
+            long.heartbeat_budget_timeout(),
+            unset.heartbeat_budget_timeout()
+        );
         // A short timeout detects faster but releases ownership no earlier.
         let short = timeout("1500").unwrap();
         assert_eq!(short.peer_timeout(), Duration::from_millis(1500));
         assert_eq!(short.ownership_release_grace(), Duration::from_millis(2500));
+        assert_eq!(
+            short.heartbeat_budget_timeout(),
+            Duration::from_millis(1500)
+        );
 
         for bad in ["1499", "999", "0", "600001", "-1", "5s"] {
             assert!(

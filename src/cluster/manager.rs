@@ -3341,7 +3341,7 @@ impl ClusterManager {
             let tls = self.tls_client.clone();
             let node_name = self.config.node_name.clone();
             let heartbeat_timeout =
-                network::heartbeat_roundtrip_timeout(self.config.peer_timeout());
+                network::heartbeat_roundtrip_timeout(self.config.heartbeat_budget_timeout());
             let futs = peers.into_iter().map(|(id, ctrl, _)| {
                 let secret = secret.clone();
                 let advertise = advertise.clone();
@@ -5276,6 +5276,7 @@ mod tests {
         .await;
         let m = &n.mgr;
         add_dead_learner(m, 5, true).await;
+        assert!(wait_until(Duration::from_secs(5), || m.peer_in_membership(5)).await);
         let name_of = |id| {
             m.nodes_info()
                 .into_iter()
