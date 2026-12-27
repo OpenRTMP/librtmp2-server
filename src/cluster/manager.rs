@@ -5527,10 +5527,17 @@ mod tests {
         // Empty membership is ignored.
         let mut empty = m.last_metrics.lock().clone().unwrap();
         empty.membership_config = Arc::new(openraft::StoredMembership::default());
-        *m.last_metrics.lock() = Some(empty);
-        m.meta().set_addrs(43, dead_addr(), dead_addr());
-        m.prune_topology_to_membership();
-        assert!(m.meta().get(43).is_some());
+        // The background refresh can put the real membership back between
+        // these steps, which prunes the address: try again then.
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                *m.last_metrics.lock() = Some(empty.clone());
+                m.meta().set_addrs(43, dead_addr(), dead_addr());
+                m.prune_topology_to_membership();
+                m.meta().get(43).is_some()
+            })
+            .await
+        );
 
         // Topology recovery with no peers is a no-op.
         m.meta().remove(43);
