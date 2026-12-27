@@ -10,6 +10,9 @@
 #
 # Every cell runs on its own runner, so the fixed ports cannot collide in CI.
 # Locally, override them (RTMP_PORT=... RTMPS_PORT=... HTTP_PORT=...).
+#
+# INTEROP_EXTRA_CONF: extra lines for the server's config file (media outputs,
+# limits), set by the caller before interop_start.
 
 : "${RTMP_PORT:=19350}"
 : "${RTMPS_PORT:=19351}"
@@ -70,7 +73,7 @@ interop_start() {
         openssl x509 -req -in "$work/tls/server.csr" \
             -CA "$work/tls/ca.pem" -CAkey "$work/tls/ca.key" -CAcreateserial \
             -days 1 -out "$work/tls/cert.pem" \
-            -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1') 2>/dev/null
+            -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n') 2>/dev/null
     fi
     cat > "$work/server.conf" <<EOF
 RTMP_BIND=127.0.0.1:${RTMP_PORT}
@@ -79,6 +82,7 @@ HTTP_BIND=127.0.0.1:${HTTP_PORT}
 TLS_ENABLED=true
 TLS_CERT_FILE=${work}/tls/cert.pem
 TLS_KEY_FILE=${work}/tls/key.pem
+${INTEROP_EXTRA_CONF:-}
 EOF
     LRTMP2_DB="$work/server.db" LRTMP2_API_TOKEN="$INTEROP_API_TOKEN" \
         "$bin" -c "$work/server.conf" >"$work/server.log" 2>&1 &
