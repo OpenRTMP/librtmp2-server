@@ -70,7 +70,7 @@ jobs:
           cp User.template.xcconfig Config/User.xcconfig
           xcodebuild -resolvePackageDependencies -project Moblin.xcodeproj -scheme Moblin -derivedDataPath build
           chmod -R u+w build/SourcePackages/checkouts/VRMKit
-          python3 ../scripts/patch-moblin-vrmkit.py build/SourcePackages/checkouts/VRMKit
+          (cd build/SourcePackages/checkouts/VRMKit && python3 "$GITHUB_WORKSPACE/scripts/patch-moblin-vrmkit.py")
           python3 ../scripts/patch-moblin-source.py .
           xcodebuild -quiet -project Moblin.xcodeproj -scheme Moblin \
             -destination 'generic/platform=iOS Simulator' -configuration Debug \

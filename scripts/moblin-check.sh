@@ -57,7 +57,7 @@ url=$(interop_url "$TRANSPORT" publish)
 url=${url/127.0.0.1/localhost}
 
 interop_log "Moblin publishes $2 to $url"
-"${PYTHON:-python3}" "$HERE/moblin-app-stream.py" "$MOBLIN_BUNDLE" "$url" "$CODEC" "$ARTIFACTS" \
+(cd "$ARTIFACTS" && exec "${PYTHON:-python3}" "$HERE/moblin-app-stream.py" "$MOBLIN_BUNDLE" "$url" "$CODEC") \
     >"$ARTIFACTS/driver.log" 2>&1 &
 DRIVER_PID=$!
 for (( i = 0; i < 900; i++ )); do

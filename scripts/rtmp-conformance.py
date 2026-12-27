@@ -22,6 +22,8 @@ import urllib.request
 
 HANDSHAKE = 1536
 TIMEOUT = 5.0
+PUBLISH_START = "NetStream.Publish.Start"
+PLAY_START = "NetStream.Play.Start"
 
 SET_CHUNK_SIZE, ACK, USER_CONTROL, WINDOW_ACK, PEER_BANDWIDTH = 1, 3, 4, 5, 6
 AUDIO, VIDEO, DATA_AMF0, COMMAND_AMF0 = 8, 9, 18, 20
@@ -272,16 +274,16 @@ class Client:
         try:
             self.until(match, "refusal")
         except Closed:
-            pass
+            pass  # closing the connection is a refusal too
 
     def closed_within(self, seconds):
         """The server ends the connection; whatever it sends before is ignored."""
         self.sock.settimeout(seconds)
         try:
             while self.sock.recv(65536):
-                pass
+                continue
         except ConnectionError:
-            pass
+            pass  # a reset ends the connection as well
 
 
 # --- checks -----------------------------------------------------------------
@@ -402,10 +404,10 @@ def relay(cfg):
     for chunk in (128, 65536):
         with Client(cfg.rtmp) as pub, Client(cfg.rtmp) as viewer:
             stream = pub.publish(cfg.app, cfg.publish_key, chunk)
-            pub.status("NetStream.Publish.Start")
+            pub.status(PUBLISH_START)
             media(pub, stream)
             play_stream = viewer.play(cfg.app, cfg.play_key)
-            _, seen = viewer.status("NetStream.Play.Start")
+            _, seen = viewer.status(PLAY_START)
             got = [m[3] for m in seen]
             # Cached for a viewer who joins late: both codec headers, then the
             # keyframe.
@@ -430,10 +432,10 @@ def relay(cfg):
 def second_publisher(cfg):
     with Client(cfg.rtmp) as first, Client(cfg.rtmp) as viewer:
         stream = first.publish(cfg.app, cfg.publish_key)
-        first.status("NetStream.Publish.Start")
+        first.status(PUBLISH_START)
         media(first, stream)
         viewer.play(cfg.app, cfg.play_key)
-        viewer.status("NetStream.Play.Start")
+        viewer.status(PLAY_START)
         with Client(cfg.rtmp) as second:
             second.publish(cfg.app, cfg.publish_key)
             second.refused()
@@ -448,7 +450,7 @@ def republish(cfg):
     for _ in range(5):
         with Client(cfg.rtmp) as c:
             stream = c.publish(cfg.app, cfg.publish_key)
-            c.status("NetStream.Publish.Start")
+            c.status(PUBLISH_START)
             media(c, stream)
         time.sleep(0.3)
 
@@ -460,14 +462,14 @@ def acknowledgement(cfg):
         c.message(WINDOW_ACK, struct.pack(">I", 5000), csid=2)
         stream = c.create_stream()
         c.command("publish", 3, None, cfg.publish_key, "live", stream=stream, csid=8)
-        c.status("NetStream.Publish.Start")
+        c.status(PUBLISH_START)
         for i in range(40):
             c.message(VIDEO, KEYFRAME, stream, 6, i)
         c.until(lambda m: m[0] == ACK and struct.unpack(">I", m[3])[0] >= 5000, "Acknowledgement")
     time.sleep(0.5)
 
 
-def malformed(cfg):
+def malformed():
     connect_head = b"\x03" + bytes(3)
     yield "HTTP request", False, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n" + bytes(1600)
     yield "random bytes", False, b"\x03" + os.urandom(8192)
@@ -485,18 +487,18 @@ def malformed(cfg):
 def malformed_input(cfg):
     with Client(cfg.rtmp) as pub, Client(cfg.rtmp) as viewer:
         stream = pub.publish(cfg.app, cfg.publish_key)
-        pub.status("NetStream.Publish.Start")
+        pub.status(PUBLISH_START)
         media(pub, stream)
         viewer.play(cfg.app, cfg.play_key)
-        viewer.status("NetStream.Play.Start")
+        viewer.status(PLAY_START)
         open_clients = []
-        for i, (what, handshake_first, data) in enumerate(malformed(cfg)):
+        for i, (what, handshake_first, data) in enumerate(malformed()):
             c = Client(cfg.rtmp, handshake=handshake_first)
             open_clients.append(c)
             try:
                 c.send(data)
             except Closed:
-                pass
+                pass  # the server may hang up before it has read everything
             mark = INTER + b"malformed" + bytes([i])
             pub.message(VIDEO, mark, stream, 6, 100 + i)
             try:
@@ -529,7 +531,7 @@ def idle(cfg):
 
 
 def health(cfg):
-    with urllib.request.urlopen(f"http://{cfg.http}/api/v1/health", timeout=5) as r:
+    with urllib.request.urlopen(f"http://127.0.0.1:{cfg.http_port}/api/v1/health", timeout=5) as r:
         assert r.status == 200
 
 
@@ -541,7 +543,7 @@ def addr(value):
 def main():
     p = argparse.ArgumentParser(description="RTMP conformance checks")
     p.add_argument("--rtmp", type=addr, required=True)
-    p.add_argument("--http", required=True)
+    p.add_argument("--http-port", type=int, required=True)
     p.add_argument("--app", required=True)
     p.add_argument("--publish-key", required=True)
     p.add_argument("--play-key", required=True)

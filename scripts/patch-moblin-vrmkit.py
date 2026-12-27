@@ -12,6 +12,8 @@ Two upstream problems, both in VRMKit at the revision Moblin pins:
 
 Moblin and VRMKit are pinned, so the exact lines are stable. The script fails
 when the ``Optional.map`` line is gone instead of patching blind.
+
+Usage, in the VRMKit checkout: patch-moblin-vrmkit.py
 """
 
 import os
@@ -48,23 +50,19 @@ def replace(path, pairs):
     return hits
 
 
-def main(root: str, skip_missing: bool = False) -> int:
-    scene = os.path.join(root, "Sources/VRMRealityKit/Loading/GLTFSceneBuilder.swift")
+def main() -> int:
+    scene = "Sources/VRMRealityKit/Loading/GLTFSceneBuilder.swift"
     if not os.path.exists(scene):
-        if not skip_missing:
-            print(f"{scene}: not found", file=sys.stderr)
-            return 1
-        print(f"{scene}: not found, Optional.map patch skipped")
-    elif replace(scene, [(old, SKELETON_NEW) for old in SKELETON_OLD]):
+        print(f"{scene}: not found", file=sys.stderr)
+        return 1
+    if replace(scene, [(old, SKELETON_NEW) for old in SKELETON_OLD]):
         print(f"{scene}: Optional.map disambiguated")
-    elif skip_missing:
-        print(f"{scene}: Optional.map patch no longer applies, skipped")
     else:
         print(f"{scene}: the expected line is gone; update the patch", file=sys.stderr)
         return 1
 
     shaders = 0
-    for dirpath, _, files in os.walk(os.path.join(root, "Sources/VRMRealityKit")):
+    for dirpath, _, files in os.walk("Sources/VRMRealityKit"):
         for name in files:
             if name.endswith(".swift"):
                 shaders += replace(
@@ -75,10 +73,4 @@ def main(root: str, skip_missing: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
-    skip = "--skip-missing" in args
-    args = [a for a in args if a != "--skip-missing"]
-    if len(args) != 1:
-        print(__doc__, file=sys.stderr)
-        raise SystemExit(2)
-    raise SystemExit(main(args[0], skip))
+    raise SystemExit(main())

@@ -9,15 +9,16 @@ JSON creates a selected stream with the given URL and codec, so no form has to
 be filled. The app asks before it applies imported settings; Appium taps that
 confirmation and then the go-live control.
 
-After that the script writes the file `went-live` into the artifact directory
-and keeps the session open until it is terminated, because closing it can
+After that the script writes the file `went-live` into the current directory,
+like the screenshots and UI dumps, and keeps the session open until it is terminated, because closing it can
 disturb the app. Whether the run passed is decided from the server's
 statistics by moblin-check.sh.
 
-Usage: moblin-app-stream.py <bundle-id> <stream-url> <codec> <artifact-dir>
+Usage: moblin-app-stream.py <bundle-id> <stream-url> <codec>
 """
 import json
 import os
+import pathlib
 import re
 import signal
 import sys
@@ -28,7 +29,7 @@ from appium import webdriver
 from appium.options.ios import XCUITestOptions
 from appium.webdriver.common.appiumby import AppiumBy
 
-BUNDLE, STREAM_URL, CODEC, ARTIFACTS = sys.argv[1:5]
+BUNDLE, STREAM_URL, CODEC = sys.argv[1:4]
 UDID = os.environ.get("SIMULATOR_UDID", "")
 APPIUM_URL = os.environ.get("APPIUM_URL", "http://127.0.0.1:4723")
 
@@ -39,7 +40,6 @@ GO_LIVE = re.compile(r"(?i)go ?live")
 # The simulator renders and encodes in software on a small macOS VM. At
 # Moblin's default 1080p30 the app stalls for seconds and reconnects.
 VIDEO = {"codec": CODEC, "bitrate": 1_000_000, "resolution": "640x360", "fps": 15}
-os.makedirs(ARTIFACTS, exist_ok=True)
 
 
 def settings_url():
@@ -71,14 +71,12 @@ options.set_capability("simulatorStartupTimeout", 300_000)
 
 def start_session():
     """One retry: the first session on a cold runner is the slow one."""
-    for attempt in (1, 2):
-        try:
-            return webdriver.Remote(APPIUM_URL, options=options)
-        except Exception as e:  # noqa: BLE001 - selenium raises plain WebDriverException
-            if attempt == 2:
-                raise
-            print(f"session start failed ({e.__class__.__name__}: {str(e)[:200]}); retrying", flush=True)
-            time.sleep(10)
+    try:
+        return webdriver.Remote(APPIUM_URL, options=options)
+    except Exception as e:  # noqa: BLE001 - selenium raises plain WebDriverException
+        print(f"session start failed ({e.__class__.__name__}: {str(e)[:200]}); retrying", flush=True)
+    time.sleep(10)
+    return webdriver.Remote(APPIUM_URL, options=options)
 
 
 driver = start_session()
@@ -87,9 +85,9 @@ driver.implicitly_wait(1)
 
 def save(label, tree=True):
     if tree:
-        with open(os.path.join(ARTIFACTS, f"ui-{label}.xml"), "w") as f:
+        with open(f"ui-{label}.xml", "w") as f:
             f.write(driver.page_source)
-    driver.save_screenshot(os.path.join(ARTIFACTS, f"ui-{label}.png"))
+    driver.save_screenshot(f"ui-{label}.png")
 
 
 def controls():
@@ -162,8 +160,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
     try:
         main()
-        with open(os.path.join(ARTIFACTS, "went-live"), "w"):
-            pass
+        pathlib.Path("went-live").touch()
         while True:
             time.sleep(60)
     finally:
