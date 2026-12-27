@@ -125,10 +125,19 @@ class Client:
         except OSError as e:
             raise Closed(str(e)) from e
 
-    def recv(self, size, timeout=TIMEOUT):
-        self.sock.settimeout(timeout)
+    def wait(self, deadline):
+        """Let the next socket call end at `deadline`."""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        self.sock.settimeout(left)
+
+    def recv(self, size, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + TIMEOUT
         out = b""
         while len(out) < size:
+            self.wait(deadline)
             try:
                 part = self.sock.recv(size - len(out))
             except ConnectionError as e:
@@ -166,19 +175,19 @@ class Client:
         payload = amf(name) + b"".join(amf(a) for a in args)
         self.message(COMMAND_AMF0, payload, stream, csid)
 
-    def chunk_header(self, timeout):
+    def chunk_header(self, deadline):
         """Read one chunk header; returns the state of its chunk stream."""
-        first = self.recv(1, timeout)[0]
+        first = self.recv(1, deadline)[0]
         fmt, csid = first >> 6, first & 63
         if csid == 0:
-            csid = 64 + self.recv(1)[0]
+            csid = 64 + self.recv(1, deadline)[0]
         elif csid == 1:
-            low, high = self.recv(2)
+            low, high = self.recv(2, deadline)
             csid = 64 + low + high * 256
         st = self.state.setdefault(
             csid, {"ts": 0, "delta": 0, "len": 0, "type": 0, "stream": 0, "buf": b"", "ext": False})
         size = (11, 7, 3, 0)[fmt]
-        head = self.recv(size)
+        head = self.recv(size, deadline)
         if size >= 3:
             st["delta"] = int.from_bytes(head[:3], "big")
             st["ext"] = st["delta"] == 0xFFFFFF
@@ -188,16 +197,16 @@ class Client:
             st["stream"] = struct.unpack("<I", head[7:])[0]
         if st["ext"]:
             # A continuation chunk repeats the extended timestamp.
-            st["delta"] = struct.unpack(">I", self.recv(4))[0]
+            st["delta"] = struct.unpack(">I", self.recv(4, deadline))[0]
         if not st["buf"]:
             st["ts"] = st["delta"] if fmt == 0 else st["ts"] + st["delta"]
         return st
 
-    def read(self, timeout=TIMEOUT):
+    def read(self, deadline):
         """The next complete message as (type, stream, timestamp, payload)."""
         while True:
-            st = self.chunk_header(timeout)
-            st["buf"] += self.recv(min(self.in_chunk, st["len"] - len(st["buf"])))
+            st = self.chunk_header(deadline)
+            st["buf"] += self.recv(min(self.in_chunk, st["len"] - len(st["buf"])), deadline)
             if len(st["buf"]) < st["len"]:
                 continue
             payload, st["buf"] = st["buf"], b""
@@ -208,9 +217,9 @@ class Client:
     def until(self, match, what, timeout=TIMEOUT):
         """Read messages until `match` accepts one; returns (it, everything read)."""
         seen, deadline = [], time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
             try:
-                msg = self.read(max(0.1, deadline - time.monotonic()))
+                msg = self.read(deadline)
             except TimeoutError:
                 break
             seen.append(msg)
@@ -282,10 +291,11 @@ class Client:
 
     def closed_within(self, seconds):
         """The server ends the connection; whatever it sends before is ignored."""
-        self.sock.settimeout(seconds)
+        deadline = time.monotonic() + seconds
         try:
+            self.wait(deadline)
             while self.sock.recv(65536):
-                continue
+                self.wait(deadline)
         except ConnectionError:
             pass  # a reset ends the connection as well
 

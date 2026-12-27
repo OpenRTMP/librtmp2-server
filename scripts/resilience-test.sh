@@ -51,7 +51,8 @@ cleanup() {
     local rc=$? p
     undrop
     for p in "${CHILD_PIDS[@]}"; do
-        kill -CONT "$p" 2>/dev/null || true
+        # `timeout` cannot end a stopped viewer any more once it is gone.
+        pkill -KILL -P "$p" 2>/dev/null || true
         kill -9 "$p" 2>/dev/null || true
     done
     if (( rc != 0 )); then interop_dump; fi
@@ -104,7 +105,7 @@ packet_loss() {
     interop_wait_live 25
     view viewer 15
     local viewer=$SPAWN_PID
-    interop_assert_publisher 500 15
+    interop_assert_publisher 500 15 3
     wait "$viewer" || true
     interop_assert_media "$ARTIFACTS/viewer.flv" 300
     local dropped
@@ -119,7 +120,7 @@ publisher_killed() {
         interop_log "publisher $i"
         publish "publisher-$i" 30
         interop_wait_live 25
-        interop_assert_publisher 300 4
+        interop_assert_publisher 300 4 3
         kill -9 "$SPAWN_PID"
         if (( i == 2 )); then sleep 0.2; else wait_offline 10; fi
     done
@@ -143,7 +144,7 @@ publisher_gone() {
     wait_offline 60
     publish publisher-2 30
     interop_wait_live 25
-    interop_assert_publisher 500 5
+    interop_assert_publisher 500 5 3
 }
 
 stalled_viewer() {
@@ -157,7 +158,7 @@ stalled_viewer() {
     pkill -STOP -P "$stalled"
     view viewer 20
     local viewer=$SPAWN_PID
-    interop_assert_publisher 500 20
+    interop_assert_publisher 500 20 3
     wait "$viewer" || true
     interop_assert_media "$ARTIFACTS/viewer.flv" 500
     rss_after=$(awk '/VmRSS/ {print $2}' "/proc/$INTEROP_PID/status")

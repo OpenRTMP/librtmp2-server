@@ -161,16 +161,19 @@ interop_wait_live() {
     return 1
 }
 
-# interop_assert_publisher <min-kbps> <seconds>
+# interop_assert_publisher <min-kbps> <seconds> [max-misses]
 # Samples for <seconds> while the publisher runs: it must stay live and its
-# measured bitrate must reach <min-kbps> at least once.
+# measured bitrate must reach <min-kbps> at least once. With <max-misses> it
+# fails as soon as more samples in a row show no publisher or no new bytes, and
+# the last sample has to show both.
 interop_assert_publisher() {
-    local min_kbps=$1 seconds=$2
+    local min_kbps=$1 seconds=$2 max_misses=${3:-}
     local deadline=$((SECONDS + seconds))
     local samples=0 live=0 above=0 max_kbps=0 max_bytes=0 codec="" audio="" s k b c a
-    while (( SECONDS < deadline )); do
+    local misses=0 last_bytes=-1
+    while (( SECONDS < deadline )) || [[ -n "$max_misses" && "$misses" != 0 ]]; do
         s=$(interop_stats)
-        samples=$((samples + 1))
+        samples=$((samples + 1)) misses=$((misses + 1))
         if [[ -n "$s" ]] && jq -e '(.summary.publishers // 0) >= 1' \
             >/dev/null 2>&1 <<<"$s"; then
             live=$((live + 1))
@@ -182,9 +185,14 @@ interop_assert_publisher() {
             if [[ -n "$a" ]]; then audio=$a; fi
             max_kbps=$(awk -v x="$max_kbps" -v y="$k" 'BEGIN { print (y > x) ? y : x }')
             if (( b > max_bytes )); then max_bytes=$b; fi
+            if (( b != last_bytes )); then misses=0 last_bytes=$b; fi
             if awk -v k="$k" -v m="$min_kbps" 'BEGIN { exit !(k >= m) }'; then
                 above=$((above + 1))
             fi
+        fi
+        if [[ -n "$max_misses" ]] && (( misses > max_misses )); then
+            echo "FAIL: the publisher sent nothing for $misses samples in a row" >&2
+            return 1
         fi
         sleep 1
     done

@@ -295,6 +295,9 @@ answer also has the time and the ports:
 | POST | `/api/v1/streams` | Create stream (returns keys) |
 | DELETE | `/api/v1/streams/:id` | Delete stream |
 | GET | `/api/v1/streams/:id/stats?key=<sk>` | Per-stream JSON stats |
+| GET | `/api/v1/streams/:id/players` | List the play keys of a stream |
+| POST | `/api/v1/streams/:id/players` | Create another play key (each admits five viewers at a time) |
+| DELETE | `/api/v1/streams/:id/players/:player_id` | Delete a play key |
 
 ### Stats (key-protected via query param)
 

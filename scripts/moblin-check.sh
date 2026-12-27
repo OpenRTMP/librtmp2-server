@@ -71,8 +71,8 @@ interop_wait_live 120
 
 # The simulator has no camera: Moblin encodes black frames, so any measured
 # bitrate proves that media flows. The simulator can also freeze for seconds
-# and reconnect, which is why single samples may miss.
-interop_assert_publisher 5 30
+# and reconnect, which is why some samples in a row may miss.
+interop_assert_publisher 5 30 10
 if ! [[ "$INTEROP_CODEC" =~ $WANT ]]; then
     echo "FAIL: the publisher was detected as '$INTEROP_CODEC', expected $2" >&2
     exit 1

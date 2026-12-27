@@ -59,7 +59,9 @@ def check_routes():
                 problems.append(f"{path.relative_to(ROOT)}: route {route} does not exist")
     documented = {normal_route(r) for r in re.findall(r"/(?:api|stats?|hls)\b[^\s`\"')|]*", text)}
     for route in sorted(router):
-        if not any(d == route or d.startswith(route.split("{}")[0]) for d in documented):
+        # The documentation may use an example value for a parameter.
+        shape = re.compile("[^/]+".join(map(re.escape, route.split("{}"))))
+        if not any(shape.fullmatch(d) for d in documented):
             problems.append(f"route {route} is not documented")
 
 

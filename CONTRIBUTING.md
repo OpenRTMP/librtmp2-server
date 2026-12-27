@@ -26,7 +26,7 @@ cargo clippy --all-targets -- -D warnings  # Lint (same as CI)
 | Interop matrix, Moblin | Real encoders and players over RTMP and RTMPS | `scripts/interop-cell.sh` |
 | Fuzz, Sanitizers | Parsers in `fuzz/`; unit tests under ASan and TSan | `cargo +nightly fuzz run <target>` |
 | Supply chain | Licenses, advisories and sources (`deny.toml`), SBOM | `cargo deny --all-features check` |
-| Lint | Workflows, shell scripts, documentation against the source | `scripts/docs-check.py` |
+| Lint | Workflows, shell scripts, documentation against the source | `python3 scripts/docs-check.py` |
 | Soak test | Hours of streaming, started by hand | `scripts/soak-test.sh` |
 
 The scripts need `ffmpeg`, `jq` and a release build, and describe their options at the top.

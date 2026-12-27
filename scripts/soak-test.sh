@@ -33,6 +33,9 @@ SCENARIO=${2:?scenario}
 BIN=${3:-target/release/librtmp2-server}
 ARTIFACTS=${4:-artifacts/soak-$TRANSPORT-$SCENARIO}
 : "${DURATION_S:=3600}" "${SAMPLE_S:=30}" "${CHURN_S:=45}" "${MAX_RSS_GROWTH_PCT:=50}"
+for name in DURATION_S SAMPLE_S CHURN_S MAX_RSS_GROWTH_PCT; do
+    [[ "${!name}" =~ ^[0-9]+$ ]] || { echo "$name must be a whole number" >&2; exit 2; }
+done
 KBPS=2500
 case "$SCENARIO" in
     steady | reconnect | viewers) ;;
