@@ -106,9 +106,10 @@ jobs:
 
     - name: Run the image
       run: |
-        docker run -d --name server -e LRTMP2_API_TOKEN=ci-token \
+        token=$(openssl rand -hex 32)
+        docker run -d --name server -e LRTMP2_API_TOKEN="$token" \
           -p 1935:1935 -p 8080:8080 librtmp2-server:ci
-        api() { curl -fsS -H "Authorization: Bearer ci-token" "$@"; }
+        api() { curl -fsS -H "Authorization: Bearer $token" "$@"; }
         for _ in $(seq 1 30); do
           curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1 && break
           sleep 1
