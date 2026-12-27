@@ -18,7 +18,6 @@ import socket
 import struct
 import sys
 import time
-import urllib.request
 
 HANDSHAKE = 1536
 TIMEOUT = 5.0
@@ -531,8 +530,8 @@ def idle(cfg):
 
 
 def health(cfg):
-    with urllib.request.urlopen(f"http://127.0.0.1:{cfg.http_port}/api/v1/health", timeout=5) as r:
-        assert r.status == 200
+    """The server still accepts a connection and completes a handshake."""
+    Client(cfg.rtmp).sock.close()
 
 
 def addr(value):
@@ -543,7 +542,6 @@ def addr(value):
 def main():
     p = argparse.ArgumentParser(description="RTMP conformance checks")
     p.add_argument("--rtmp", type=addr, required=True)
-    p.add_argument("--http-port", type=int, required=True)
     p.add_argument("--app", required=True)
     p.add_argument("--publish-key", required=True)
     p.add_argument("--play-key", required=True)
