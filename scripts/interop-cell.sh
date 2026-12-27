@@ -89,18 +89,19 @@ spawn() {
 # --- publisher commands ---------------------------------------------------
 
 publish_ffmpeg() { # <url> <log>
-    local url=$1 log=$2 peak=$KBPS codec=( -c:v libx264 -preset veryfast -tune zerolatency )
+    local url=$1 log=$2 cap=( -maxrate "${KBPS}k" -bufsize "$((KBPS * 2))k" )
+    local codec=( -c:v libx264 -preset veryfast -tune zerolatency )
     if [[ "$PROFILE" == hevc ]]; then
         codec=( -c:v libx265 -preset ultrafast -x265-params log-level=error )
     elif [[ "$PROFILE" == av1 ]]; then
-        # SVT-AV1 wants a peak rate above the target.
-        codec=( -c:v libsvtav1 -preset 12 ) peak=$((KBPS * 2))
+        # SVT-AV1 does not take a peak rate together with a target bitrate.
+        codec=( -c:v libsvtav1 -preset 12 ) cap=()
     fi
     spawn "$log" timeout -k 5 "$((DURATION + 15))" ffmpeg -hide_banner -loglevel warning -re \
         -f lavfi -i "testsrc2=size=${W}x${H}:rate=${FPS}" \
         -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
         "${codec[@]}" -pix_fmt yuv420p -g $((FPS * 2)) \
-        -b:v "${KBPS}k" -maxrate "${peak}k" -bufsize "$((KBPS * 2))k" \
+        -b:v "${KBPS}k" "${cap[@]}" \
         -c:a aac -b:a 128k -ar 48000 \
         -t "$DURATION" -f flv "$url"
 }
