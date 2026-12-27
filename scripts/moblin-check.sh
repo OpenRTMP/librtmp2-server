@@ -28,7 +28,9 @@ BIN=$3
 ARTIFACTS=$4
 mkdir -p "$ARTIFACTS"
 rm -f "$ARTIFACTS/went-live"
-INTEROP_WORK=$(mktemp -d)
+# The server refuses a database path with a symlink in it, and macOS's
+# temporary directory is below /var, a symlink to /private/var.
+INTEROP_WORK=$(cd "$(mktemp -d)" && pwd -P)
 DRIVER_PID=""
 
 cleanup() {
