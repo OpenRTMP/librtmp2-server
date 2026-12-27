@@ -38,7 +38,8 @@ jobs:
 
       - name: Actions are pinned to a commit
         run: |
-          if grep -nE '^\s*-?\s*uses:\s+[^.[:space:]]' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}( |$)'; then
+          uses="^[-{[:space:]]*uses:[[:space:]]*[\"']?[^.\"'[:space:]]"
+          if grep -rnE "$uses" .github --include='*.yml' --include='*.yaml' | grep -vE "@[0-9a-f]{40}([\"'[:space:]]|\$)"; then
             echo "::error::pin these actions to a full commit hash"
             exit 1
           fi
