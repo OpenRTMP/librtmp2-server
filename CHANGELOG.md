@@ -13,6 +13,17 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- More automated tests: the release binary under smoke, RTMP conformance,
+  packet loss, media output and NOALBS checks, fuzzing, sanitizers, ARM64, the
+  minimum Rust version, dependency checks with an SBOM, AV1 and mixed
+  RTMP/RTMPS interop, Moblin on an iOS simulator and a soak test. See the
+  table in `CONTRIBUTING.md`.
+
+### Fixed
+- The README describes `GET /api/v1/health` and the stream list as they are:
+  the ports need the API token, and the list includes the stream keys.
+
 ## [0.9.0] — 2026-12-25
 
 ### Added
