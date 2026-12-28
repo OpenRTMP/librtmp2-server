@@ -13,6 +13,8 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-28
+
 ### Added
 - More automated tests: the release binary under smoke, RTMP conformance,
   packet loss, media output and NOALBS checks, fuzzing, sanitizers, ARM64, the
@@ -22,14 +24,23 @@ begin at `1.0.0`.
 
 ### Changed
 - The unmaintained crates `chrono` and `rustls-pemfile` are replaced by `jiff`
-  (log timestamps) and the PEM reader of `rustls-pki-types` (cluster
+  1.1.1 (log timestamps) and the PEM reader of `rustls-pki-types` (cluster
   certificates).
+- Release version `0.9.0` → `0.9.1`.
+- Dependency updates: `proc-macro2` 1.0.113, `syn` 3.0.11, `tokio` 1.55.1 and
+  the matching lockfile maintenance bumps.
+- CI only: `taiki-e/install-action` 2.91.7 and 2.91.8, and the benchmark
+  documentation refreshed from the latest CI runs.
 
 ### Fixed
 - Cluster: `CLUSTER_NODE_NAME` and `CLUSTER_NODE_TIMEOUT_MS` were accepted but
   ignored. The name now appears in the API and the panel, also for the other
   nodes. The timeout sets how long a silent peer still counts as alive; a value
-  below 1000 ms or below three heartbeat intervals is refused at startup.
+  below 1000 ms or below three heartbeat intervals is refused at startup. Set
+  or change the timeout only when every node runs this release, see
+  `docs/clustering.md`.
+- Logger timestamps use `jiff::ZonedDateTime` after `jiff` 1.x renamed
+  `Zoned`, restoring the build after the dependency update.
 - The README describes `GET /api/v1/health` and the stream list as they are:
   the ports need the API token, and the list includes the stream keys.
 
@@ -1553,7 +1564,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.1...v0.8.2
