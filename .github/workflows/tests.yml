@@ -45,6 +45,51 @@ jobs:
     - name: Run E2E integration tests
       run: cargo test --verbose --features test-support --test rtmp_http_e2e -- --test-threads=1
 
+  test-arm64:
+    name: cargo test (ARM64)
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+    - name: Run tests
+      run: cargo test --locked --features test-support,cluster -- --test-threads=1
+
+  msrv:
+    name: cargo test (minimum Rust version)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Read rust-version from Cargo.toml
+      id: msrv
+      run: |
+        version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+        test -n "$version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Install Rust ${{ steps.msrv.outputs.version }}
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        toolchain: ${{ steps.msrv.outputs.version }}
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+    - name: Run unit tests
+      run: cargo test --locked --lib --features test-support,cluster -- --test-threads=1
+
   docker-smoke:
     name: docker build (amd64)
     if: github.event_name == 'pull_request'
@@ -58,3 +103,36 @@ jobs:
 
     - name: Build Docker image
       run: docker build --platform linux/amd64 -t librtmp2-server:ci .
+
+    - name: Run the image
+      run: |
+        token=$(openssl rand -hex 32)
+        docker run -d --name server -e LRTMP2_API_TOKEN="$token" \
+          -p 1935:1935 -p 8080:8080 librtmp2-server:ci
+        api() { curl -fsS -H "Authorization: Bearer $token" "$@"; }
+        for _ in $(seq 1 30); do
+          curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1 && break
+          sleep 1
+        done
+        api http://127.0.0.1:8080/api/v1/health
+        stream=$(api -H 'Content-Type: application/json' -d '{"id":"ci","name":"CI","app":"live"}' \
+          http://127.0.0.1:8080/api/v1/streams)
+        key=$(jq -r .publish_key <<<"$stream")
+        # The image brings the ffmpeg for the media outputs.
+        docker exec -d server ffmpeg -loglevel error -re -f lavfi -i testsrc2=size=640x360:rate=30 \
+          -c:v libx264 -preset ultrafast -t 30 -f flv "rtmp://127.0.0.1:1935/live/$key"
+        for _ in $(seq 1 20); do
+          stats=$(api http://127.0.0.1:8080/api/v1/streams/ci/stats)
+          if jq -e '.streams[0].bytes_in > 0' <<<"$stats" >/dev/null; then
+            docker stop --time 10 server
+            test "$(docker inspect -f '{{.State.ExitCode}}' server)" = 0
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "::error::the publisher never went live"
+        exit 1
+
+    - name: Server log
+      if: failure()
+      run: docker logs server

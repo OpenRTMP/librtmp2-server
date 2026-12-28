@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# Moblin, the iOS streaming app, publishes to this server from a simulator:
+# RTMP with H.264 and RTMPS with HEVC (Enhanced RTMP).
+#
+# Moblin is built from a pinned commit with a few source patches for the
+# runner's Swift and for a simulator without camera and microphone
+# (scripts/patch-moblin-*.py), configured through its documented moblin://
+# settings import and driven with Appium.
+#
+# macOS runners are scarce, so this runs weekly, by hand, and on pull requests
+# that change it. Releases do not wait for it.
+
+name: Moblin (iOS simulator)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  pull_request:
+    paths:
+      - "scripts/moblin-*"
+      - "scripts/patch-moblin-*"
+      - ".github/workflows/moblin.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moblin-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  moblin:
+    name: Moblin publishes over RTMP and RTMPS
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: eerimoq/moblin
+          # renovate: datasource=git-refs depName=moblin packageName=https://github.com/eerimoq/moblin branch=main
+          ref: 1ccc9129b63e9c79c894196f32a65664c2a3243c
+          path: moblin
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the server
+        run: cargo build --release --locked --features vendored-openssl
+
+      - name: Select Xcode 26.3
+        run: |
+          # Newer versions crash the Swift compiler on Moblin's sources.
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
+
+      - name: Build Moblin for the simulator
+        working-directory: moblin
+        run: |
+          # The project expects this file (README, step 4).
+          cp User.template.xcconfig Config/User.xcconfig
+          xcodebuild -resolvePackageDependencies -project Moblin.xcodeproj -scheme Moblin -derivedDataPath build
+          chmod -R u+w build/SourcePackages/checkouts/VRMKit
+          (cd build/SourcePackages/checkouts/VRMKit && python3 "$GITHUB_WORKSPACE/scripts/patch-moblin-vrmkit.py")
+          python3 ../scripts/patch-moblin-source.py .
+          xcodebuild -quiet -project Moblin.xcodeproj -scheme Moblin \
+            -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_EMIT_LOC_STRINGS=NO \
+            SWIFT_STRICT_CONCURRENCY=minimal SWIFT_VERSION=5 build
+
+      - name: Install Moblin on a simulator
+        run: |
+          APP=moblin/build/Build/Products/Debug-iphonesimulator/Moblin.app
+          BUNDLE=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
+          UDID=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          test -n "$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          for permission in camera microphone photos location; do
+            xcrun simctl privacy "$UDID" grant "$permission" "$BUNDLE" || true
+          done
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "MOBLIN_BUNDLE=$BUNDLE" >> "$GITHUB_ENV"
+
+      - name: Install Appium
+        env:
+          # renovate: datasource=npm depName=appium
+          APPIUM_VERSION: 4.1.0
+          # renovate: datasource=npm depName=appium-xcuitest-driver
+          XCUITEST_DRIVER_VERSION: 13.13.1
+        run: |
+          npm install -g --ignore-scripts "appium@$APPIUM_VERSION"
+          appium driver install "xcuitest@$XCUITEST_DRIVER_VERSION"
+          # Fills xcrun's cache: Appium allows the first call only 15 s.
+          xcrun --sdk iphonesimulator --show-sdk-version
+          # Built here, because the build outlasts the launch timeout of the
+          # first session.
+          for attempt in 1 2 3; do
+            if appium driver run xcuitest build-wda; then break; fi
+            echo "attempt $attempt failed"
+            test "$attempt" -lt 3
+            sleep 10
+          done
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install Appium-Python-Client
+          mkdir -p artifacts
+          nohup appium --port 4723 > artifacts/appium.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:4723/status >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          cat artifacts/appium.log
+          exit 1
+
+      - name: RTMP, H.264
+        run: PYTHON="$RUNNER_TEMP/venv/bin/python" bash scripts/moblin-check.sh rtmp h264 target/release/librtmp2-server artifacts/rtmp
+
+      - name: RTMPS, HEVC
+        if: ${{ !cancelled() && env.MOBLIN_BUNDLE != '' }}
+        run: PYTHON="$RUNNER_TEMP/venv/bin/python" bash scripts/moblin-check.sh rtmps hevc target/release/librtmp2-server artifacts/rtmps
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: moblin
+          path: artifacts
+          if-no-files-found: ignore
+          retention-days: 7

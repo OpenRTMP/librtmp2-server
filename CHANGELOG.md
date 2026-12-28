@@ -13,6 +13,26 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- More automated tests: the release binary under smoke, RTMP conformance,
+  packet loss, media output and NOALBS checks, fuzzing, sanitizers, ARM64, the
+  minimum Rust version, dependency checks with an SBOM, AV1 and mixed
+  RTMP/RTMPS interop, Moblin on an iOS simulator and a soak test. See the
+  table in `CONTRIBUTING.md`.
+
+### Changed
+- The unmaintained crates `chrono` and `rustls-pemfile` are replaced by `jiff`
+  (log timestamps) and the PEM reader of `rustls-pki-types` (cluster
+  certificates).
+
+### Fixed
+- Cluster: `CLUSTER_NODE_NAME` and `CLUSTER_NODE_TIMEOUT_MS` were accepted but
+  ignored. The name now appears in the API and the panel, also for the other
+  nodes. The timeout sets how long a silent peer still counts as alive; a value
+  below 1000 ms or below three heartbeat intervals is refused at startup.
+- The README describes `GET /api/v1/health` and the stream list as they are:
+  the ports need the API token, and the list includes the stream keys.
+
 ## [0.9.0] — 2026-12-25
 
 ### Added

@@ -1,0 +1,4 @@
+# Tokio hands its I/O registrations to the kernel (epoll) as raw pointers.
+# ThreadSanitizer does not see that as an ordering and reports every first
+# event of a socket. Nothing of this project runs below these frames.
+race:tokio::runtime::io::driver

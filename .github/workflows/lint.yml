@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# Everything that is not Rust: workflows, scripts and documentation.
+
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: workflows, scripts, docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl -fsSL --proto '=https' --retry 5 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+
+      - name: Workflows
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
+      - name: Actions are pinned to a commit
+        run: |
+          uses="^[-{[:space:]]*uses:[[:space:]]*[\"']?[^.\"'[:space:]]"
+          if grep -rnE "$uses" .github --include='*.yml' --include='*.yaml' | grep -vE "@[0-9a-f]{40}([\"'[:space:]]|\$)"; then
+            echo "::error::pin these actions to a full commit hash"
+            exit 1
+          fi
+
+      - name: Shell scripts
+        # SC2188: "> file" on its own is meant as "empty the file".
+        run: shellcheck -x -S warning -e SC2188 entrypoint.sh scripts/*.sh
+
+      - name: Python and JavaScript syntax
+        run: |
+          python3 -m compileall -q scripts
+          for file in scripts/*.js; do node --check "$file"; done
+
+      - name: Documentation
+        run: python3 scripts/docs-check.py

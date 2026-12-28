@@ -57,6 +57,7 @@ Set in `.env` or via `LRTMP2_CLUSTER_*` process overrides:
 | --- | --- | --- |
 | `CLUSTER_ENABLED` | `false` | Master switch |
 | `CLUSTER_NODE_ID` | — | Required, positive integer |
+| `CLUSTER_NODE_NAME` | `node-<id>` | Display name in the API and the panel (1–64 characters); the node ID stays authoritative |
 | `CLUSTER_BIND` | `0.0.0.0:1940` | Control plane |
 | `CLUSTER_MEDIA_BIND` | `0.0.0.0:1941` | Media plane |
 | `CLUSTER_BOOTSTRAP` | `false` | First voter; mutually exclusive with JOIN |
@@ -66,6 +67,7 @@ Set in `.env` or via `LRTMP2_CLUSTER_*` process overrides:
 | `CLUSTER_TLS_ENABLED` | `false` | mTLS for control/media when true |
 | `CLUSTER_TLS_CERT_FILE` / `KEY` / `CA` | — | Required if TLS enabled |
 | `CLUSTER_HEARTBEAT_MS` / `CLUSTER_HEARTBEAT_INTERVAL_MS` | `500` | Peer heartbeat interval |
+| `CLUSTER_NODE_TIMEOUT_MS` | 5 × heartbeat, at least 2000 | Silence after which a peer counts as `DOWN`; 1000–600000 and at least 3 × heartbeat. Use the same value on every node |
 | `CLUSTER_CAPACITY` | `1.0` | Admission headroom (0–1) |
 | `CLUSTER_CAPACITY_MBPS` | — | Alternate: absolute capacity; sets drain/resume ratios vs Mbps |
 | `CLUSTER_DRAIN_THRESHOLD` / `CLUSTER_DRAIN_AT_MBPS` | `0.85` | Enter DRAINING |
@@ -215,6 +217,17 @@ control-plane `StatsProxy` fetch from the owner and embeds it under
 
 `READY`, `DRAINING`, `DOWN`, `ISOLATED`, `JOINING`, `LEARNER`, `LEAVING`
 (API `state` fields are lowercase).
+
+A peer is `DOWN` when nothing was heard from it for `CLUSTER_NODE_TIMEOUT_MS`.
+The leader releases its streams after it stayed `DOWN` for another 5 heartbeat
+intervals, or `CLUSTER_NODE_TIMEOUT_MS` if that is longer. Raise the timeout on
+links with outages of a few seconds; the takeover of a failed node's streams
+then takes correspondingly longer.
+
+Set or change the timeout only when every node runs a version that applies it
+(see the changelog), and then restart the nodes shortly after each other. Until
+the values match, a node with a shorter timeout can release the streams of a
+peer that still counts itself as connected.
 
 Admission hysteresis uses drain/resume thresholds so load flaps do not flip
 ingress eligibility rapidly.

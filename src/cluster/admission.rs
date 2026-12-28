@@ -281,7 +281,7 @@ mod tests {
             resume_threshold: 0.5,
             ..Default::default()
         };
-        let health = HealthTracker::new(Duration::from_millis(100));
+        let health = HealthTracker::new(Duration::from_secs(2));
         health.set_local(NodeHealthState::Ready);
         let adm = AdmissionController::new(cfg, health);
         assert!(adm.should_accept_new_publish());
@@ -300,7 +300,7 @@ mod tests {
             resume_threshold: 0.5,
             ..Default::default()
         };
-        let health = HealthTracker::new(Duration::from_millis(100));
+        let health = HealthTracker::new(Duration::from_secs(2));
         health.set_local(NodeHealthState::Ready);
         let adm = AdmissionController::new(cfg, health.clone());
         adm.update_load(0.9);

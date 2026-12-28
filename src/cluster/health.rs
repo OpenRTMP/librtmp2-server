@@ -75,6 +75,8 @@ pub struct PeerHealth {
     pub last_seen: Instant,
     pub control_addr: String,
     pub media_addr: String,
+    /// Display name from the peer's last heartbeat, if it announced one.
+    pub name: Option<String>,
 }
 
 pub struct HealthTracker {
@@ -88,12 +90,13 @@ pub struct HealthTracker {
 }
 
 impl HealthTracker {
-    pub fn new(heartbeat: Duration) -> Arc<Self> {
+    /// `miss_limit` is the silence after which a peer counts as DOWN
+    /// ([`ClusterConfig::peer_timeout`](super::config::ClusterConfig::peer_timeout)).
+    pub fn new(miss_limit: Duration) -> Arc<Self> {
         Arc::new(Self {
             local: Mutex::new(NodeHealthState::Joining),
             peers: Mutex::new(HashMap::new()),
-            // Quorum-aware: require several missed heartbeats before DOWN.
-            miss_limit: heartbeat.saturating_mul(5).max(Duration::from_secs(2)),
+            miss_limit,
             down_since: Mutex::new(HashMap::new()),
             ownership_released: Mutex::new(std::collections::HashSet::new()),
         })
@@ -122,6 +125,7 @@ impl HealthTracker {
             last_seen: Instant::now(),
             control_addr: String::new(),
             media_addr: String::new(),
+            name: None,
         });
         entry.state = state;
         entry.load = load;
@@ -144,6 +148,13 @@ impl HealthTracker {
         }
         if let Some(a) = media_addr {
             entry.media_addr = a;
+        }
+    }
+
+    /// Record the display name a known peer announced (`None`: it has none).
+    pub fn set_peer_name(&self, id: NodeId, name: Option<String>) {
+        if let Some(peer) = self.peers.lock().get_mut(&id) {
+            peer.name = name;
         }
     }
 
@@ -249,7 +260,7 @@ mod tests {
 
     #[test]
     fn forged_down_or_isolated_heartbeat_cannot_arm_ownership_release() {
-        let tracker = HealthTracker::new(Duration::from_millis(200));
+        let tracker = HealthTracker::new(Duration::from_secs(2));
 
         // A heartbeat advertising DOWN must be recorded as a benign state:
         // liveness is derived locally from `last_seen`.
@@ -295,7 +306,7 @@ mod tests {
 
     #[test]
     fn down_or_aged_peer_reports_stale_counts() {
-        let tracker = HealthTracker::new(Duration::from_millis(1));
+        let tracker = HealthTracker::new(Duration::from_secs(2));
         assert!(!tracker.peer_report_stale(9), "unknown peers are dialed");
         tracker.note_peer(2, NodeHealthState::Ready, 0.0, None, None);
         assert!(!tracker.peer_report_stale(2));
@@ -306,11 +317,12 @@ mod tests {
         assert!(!tracker.peer_report_stale(2));
 
         // `last_seen` older than the miss limit is stale even before
-        // `sweep_stale` flips the state to DOWN. The tracker floors the miss
-        // limit at 2s, so wait a little past it.
+        // `sweep_stale` flips the state to DOWN.
         let tracker = HealthTracker::new(Duration::from_millis(1));
         tracker.note_peer(3, NodeHealthState::Ready, 0.0, None, None);
-        std::thread::sleep(Duration::from_millis(2100));
+        std::thread::sleep(Duration::from_millis(20));
         assert!(tracker.peer_report_stale(3));
+        assert_eq!(tracker.sweep_stale(), vec![3]);
+        assert_eq!(tracker.peer_state(3), Some(NodeHealthState::Down));
     }
 }

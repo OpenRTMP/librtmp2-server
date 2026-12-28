@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 use rand::TryRng;
 use rand::rngs::SysRng;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
@@ -407,18 +408,17 @@ pub fn admin_proof(api_token: &str, payload: &str) -> String {
 
 pub fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
     let file = File::open(path).map_err(|e| format!("open cert {}: {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    rustls_pemfile::certs(&mut reader)
+    CertificateDer::pem_reader_iter(BufReader::new(file))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("parse cert {}: {e}", path.display()))
 }
 
 pub fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, String> {
     let file = File::open(path).map_err(|e| format!("open key {}: {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|e| format!("parse key {}: {e}", path.display()))?
-        .ok_or_else(|| format!("no private key in {}", path.display()))
+    PrivateKeyDer::from_pem_reader(BufReader::new(file)).map_err(|e| match e {
+        pem::Error::NoItemsFound => format!("no private key in {}", path.display()),
+        e => format!("parse key {}: {e}", path.display()),
+    })
 }
 
 pub fn build_server_tls(
@@ -509,6 +509,45 @@ mod tests {
         assert_eq!(
             parse_node_id_from_identity_str("lrtmp2-node-42.example"),
             None
+        );
+    }
+
+    #[test]
+    fn pem_files_are_read_and_missing_items_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let section = |label: &str, body: &str| {
+            format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+        };
+        let cert = section("CERTIFICATE", "AQID");
+        let key = section("PRIVATE KEY", "BAUG");
+
+        // Other sections in the same file are skipped.
+        let both = write("both.pem", &format!("{cert}{key}{cert}"));
+        let certs = load_certs(&both).unwrap();
+        assert_eq!(certs.len(), 2);
+        assert_eq!(certs[0].as_ref(), [1, 2, 3]);
+        assert_eq!(load_private_key(&both).unwrap().secret_der(), [4, 5, 6]);
+
+        let only_cert = write("cert.pem", &cert);
+        assert!(
+            load_private_key(&only_cert)
+                .unwrap_err()
+                .starts_with("no private key in ")
+        );
+        assert!(load_certs(&write("empty.pem", "")).unwrap().is_empty());
+        let broken = write("broken.pem", &section("CERTIFICATE", "***"));
+        assert!(load_certs(&broken).unwrap_err().starts_with("parse cert "));
+        let missing = dir.path().join("missing.pem");
+        assert!(load_certs(&missing).unwrap_err().starts_with("open cert "));
+        assert!(
+            load_private_key(&missing)
+                .unwrap_err()
+                .starts_with("open key ")
         );
     }
 

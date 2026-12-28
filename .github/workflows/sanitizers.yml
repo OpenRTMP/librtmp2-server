@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# The unit tests under AddressSanitizer (memory errors, also in the bundled C
+# code of SQLite) and ThreadSanitizer (data races).
+
+name: Sanitizers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizer:
+    name: ${{ matrix.sanitizer }} sanitizer (unit tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
+    env:
+      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Cdebuginfo=1
+      # No leak check: the cluster tests end with running background tasks,
+      # which keep their node alive until the process exits.
+      ASAN_OPTIONS: detect_odr_violation=0:detect_leaks=0
+      TSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        with:
+          toolchain: nightly
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run the unit tests
+        run: |
+          cargo +nightly test --locked --lib --features cluster,test-support \
+            -Zbuild-std --target x86_64-unknown-linux-gnu -- --test-threads=1

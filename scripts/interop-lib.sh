@@ -10,6 +10,9 @@
 #
 # Every cell runs on its own runner, so the fixed ports cannot collide in CI.
 # Locally, override them (RTMP_PORT=... RTMPS_PORT=... HTTP_PORT=...).
+#
+# INTEROP_EXTRA_CONF: extra lines for the server's config file (media outputs,
+# limits), set by the caller before interop_start.
 
 : "${RTMP_PORT:=19350}"
 : "${RTMPS_PORT:=19351}"
@@ -70,7 +73,7 @@ interop_start() {
         openssl x509 -req -in "$work/tls/server.csr" \
             -CA "$work/tls/ca.pem" -CAkey "$work/tls/ca.key" -CAcreateserial \
             -days 1 -out "$work/tls/cert.pem" \
-            -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1') 2>/dev/null
+            -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n') 2>/dev/null
     fi
     cat > "$work/server.conf" <<EOF
 RTMP_BIND=127.0.0.1:${RTMP_PORT}
@@ -79,6 +82,7 @@ HTTP_BIND=127.0.0.1:${HTTP_PORT}
 TLS_ENABLED=true
 TLS_CERT_FILE=${work}/tls/cert.pem
 TLS_KEY_FILE=${work}/tls/key.pem
+${INTEROP_EXTRA_CONF:-}
 EOF
     LRTMP2_DB="$work/server.db" LRTMP2_API_TOKEN="$INTEROP_API_TOKEN" \
         "$bin" -c "$work/server.conf" >"$work/server.log" 2>&1 &
@@ -157,16 +161,19 @@ interop_wait_live() {
     return 1
 }
 
-# interop_assert_publisher <min-kbps> <seconds>
+# interop_assert_publisher <min-kbps> <seconds> [max-misses]
 # Samples for <seconds> while the publisher runs: it must stay live and its
-# measured bitrate must reach <min-kbps> at least once.
+# measured bitrate must reach <min-kbps> at least once. With <max-misses> it
+# fails as soon as more samples in a row show no publisher or no new bytes, and
+# the last sample has to show both.
 interop_assert_publisher() {
-    local min_kbps=$1 seconds=$2
+    local min_kbps=$1 seconds=$2 max_misses=${3:-}
     local deadline=$((SECONDS + seconds))
     local samples=0 live=0 above=0 max_kbps=0 max_bytes=0 codec="" audio="" s k b c a
-    while (( SECONDS < deadline )); do
+    local misses=0 last_bytes=-1
+    while (( SECONDS < deadline )) || [[ -n "$max_misses" && "$misses" != 0 ]]; do
         s=$(interop_stats)
-        samples=$((samples + 1))
+        samples=$((samples + 1)) misses=$((misses + 1))
         if [[ -n "$s" ]] && jq -e '(.summary.publishers // 0) >= 1' \
             >/dev/null 2>&1 <<<"$s"; then
             live=$((live + 1))
@@ -178,9 +185,14 @@ interop_assert_publisher() {
             if [[ -n "$a" ]]; then audio=$a; fi
             max_kbps=$(awk -v x="$max_kbps" -v y="$k" 'BEGIN { print (y > x) ? y : x }')
             if (( b > max_bytes )); then max_bytes=$b; fi
+            if (( b != last_bytes )); then misses=0 last_bytes=$b; fi
             if awk -v k="$k" -v m="$min_kbps" 'BEGIN { exit !(k >= m) }'; then
                 above=$((above + 1))
             fi
+        fi
+        if [[ -n "$max_misses" ]] && (( misses > max_misses )); then
+            echo "FAIL: the publisher sent nothing for $misses samples in a row" >&2
+            return 1
         fi
         sleep 1
     done

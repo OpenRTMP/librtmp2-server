@@ -117,11 +117,8 @@ OBS / FFmpeg / App
 
 ### Compile
 
-`librtmp2-server` uses the published `librtmp2` 0.17.2 release from crates.io:
-
-```toml
-librtmp2 = { version = "0.17.2", features = ["tls"] }
-```
+`librtmp2-server` uses the published [`librtmp2`](https://crates.io/crates/librtmp2)
+release that `Cargo.toml` names, with its `tls` feature.
 
 ```bash
 git clone https://github.com/OpenRTMP/librtmp2-server.git
@@ -239,8 +236,8 @@ TLS_KEY_FILE=/path/privkey.pem
 RTMPS_BIND=0.0.0.0:1936
 ```
 
-`GET /api/v1/health` reports whether RTMPS is currently enabled and which
-ports the RTMP/RTMPS listeners are bound to (`rtmp_port`, `rtmps_enabled`,
+`GET /api/v1/health` with the API token reports whether RTMPS is currently
+enabled and which ports the RTMP/RTMPS listeners are bound to (`rtmp_port`, `rtmps_enabled`,
 `rtmps_port`), so integrations like `librtmp2-server-panel` can show RTMPS
 URLs only when they'll actually work.
 
@@ -277,7 +274,8 @@ Each stream has **three unique, auto-generated keys**:
 |--------|----------|------|
 | GET | `/api/v1/health` | None |
 
-`/api/v1/health` returns a JSON object like:
+`/api/v1/health` returns `{"status":"ok"}`. With the API token (Bearer) the
+answer also has the time and the ports:
 
 ```json
 {
@@ -293,10 +291,13 @@ Each stream has **three unique, auto-generated keys**:
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/v1/streams` | List streams (keys hidden) |
+| GET | `/api/v1/streams` | List streams (with their keys) |
 | POST | `/api/v1/streams` | Create stream (returns keys) |
 | DELETE | `/api/v1/streams/:id` | Delete stream |
 | GET | `/api/v1/streams/:id/stats?key=<sk>` | Per-stream JSON stats |
+| GET | `/api/v1/streams/:id/players` | List the play keys of a stream |
+| POST | `/api/v1/streams/:id/players` | Create another play key (each admits five viewers at a time) |
+| DELETE | `/api/v1/streams/:id/players/:player_id` | Delete a play key |
 
 ### Stats (key-protected via query param)
 

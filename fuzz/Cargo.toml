@@ -1,0 +1,38 @@
+[package]
+name = "librtmp2-server-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+librtmp2-server = { path = "..", features = ["cluster"] }
+tokio = { version = "1", features = ["rt"] }
+
+# Its own workspace: the server crate builds without it.
+[workspace]
+
+[[bin]]
+name = "media_wire"
+path = "fuzz_targets/media_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_frame"
+path = "fuzz_targets/control_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_file"
+path = "fuzz_targets/config_file.rs"
+test = false
+doc = false
+bench = false

@@ -30,10 +30,12 @@
 # - low-bitrate  360p30, 400 kbit/s.
 # - high-bitrate 1080p30, 8000 kbit/s.
 # - hevc         Enhanced-RTMP HEVC (FourCC hvc1), ffmpeg only.
+# - av1          Enhanced-RTMP AV1 (FourCC av01), ffmpeg only.
 # - rejected     unknown publish key; the server must reject it.
 # - late-join    player joins 8 s after the publisher started: it must get the
 #                cached sequence headers, keyframe and the live stream.
 # - multi-player three players at once, each must receive media.
+# - cross-transport  the publisher uses the other transport than the player.
 #
 # There is no continue-on-error: a cell that does not get its expected
 # outcome is red.
@@ -97,7 +99,7 @@ jobs:
     name: ${{ matrix.client }} / ${{ matrix.transport }} / ${{ matrix.profile }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -114,6 +116,8 @@ jobs:
           - { client: ffmpeg-pub, transport: rtmps, profile: high-bitrate }
           - { client: ffmpeg-pub, transport: rtmp, profile: hevc }
           - { client: ffmpeg-pub, transport: rtmps, profile: hevc }
+          - { client: ffmpeg-pub, transport: rtmp, profile: av1 }
+          - { client: ffmpeg-pub, transport: rtmps, profile: av1 }
           - { client: ffmpeg-pub, transport: rtmp, profile: rejected }
           - { client: ffmpeg-pub, transport: rtmps, profile: rejected }
           - { client: obs, transport: rtmp, profile: rejected }
@@ -122,8 +126,20 @@ jobs:
           - { client: gst-pub, transport: rtmps, profile: rejected }
           - { client: ffmpeg-play, transport: rtmp, profile: late-join }
           - { client: ffmpeg-play, transport: rtmps, profile: late-join }
+          - { client: gst-play, transport: rtmp, profile: late-join }
+          - { client: gst-play, transport: rtmps, profile: late-join }
+          - { client: vlc-play, transport: rtmp, profile: late-join }
+          - { client: vlc-play, transport: rtmps, profile: late-join }
+          - { client: rtmpdump-play, transport: rtmp, profile: late-join }
+          - { client: rtmpdump-play, transport: rtmps, profile: late-join }
           - { client: ffmpeg-play, transport: rtmp, profile: multi-player }
           - { client: ffmpeg-play, transport: rtmps, profile: multi-player }
+          - { client: ffmpeg-play, transport: rtmp, profile: cross-transport }
+          - { client: ffmpeg-play, transport: rtmps, profile: cross-transport }
+          - { client: ffmpeg-play, transport: rtmp, profile: hevc }
+          - { client: ffmpeg-play, transport: rtmps, profile: hevc }
+          - { client: ffmpeg-play, transport: rtmp, profile: av1 }
+          - { client: ffmpeg-play, transport: rtmps, profile: av1 }
     env:
       CLIENT: ${{ matrix.client }}
       TRANSPORT: ${{ matrix.transport }}
