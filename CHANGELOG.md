@@ -24,7 +24,7 @@ begin at `1.0.0`.
 
 ### Changed
 - The unmaintained crates `chrono` and `rustls-pemfile` are replaced by `jiff`
-  (log timestamps) and the PEM reader of `rustls-pki-types` (cluster
+  1.1.1 (log timestamps) and the PEM reader of `rustls-pki-types` (cluster
   certificates).
 - Release version `0.9.0` → `0.9.1`.
 - Dependency updates: `proc-macro2` 1.0.113, `syn` 3.0.11, `tokio` 1.55.1 and
@@ -39,6 +39,8 @@ begin at `1.0.0`.
   below 1000 ms or below three heartbeat intervals is refused at startup. Set
   or change the timeout only when every node runs this release, see
   `docs/clustering.md`.
+- Logger timestamps use `jiff::ZonedDateTime` after `jiff` 1.x renamed
+  `Zoned`, restoring the build after the dependency update.
 - The README describes `GET /api/v1/health` and the stream list as they are:
   the ports need the API token, and the list includes the stream keys.
 
