@@ -13,6 +13,14 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-12-28
+
+### Changed
+- Dependency bump: `librtmp2` 0.17.6 -> 0.17.7, so the server and its release
+  binaries use the current protocol library release. 0.17.7 contains dependency
+  and CI updates only, no public API change.
+- Release version `0.9.1` → `0.9.2`.
+
 ## [0.9.1] — 2026-12-28
 
 ### Added
@@ -1564,7 +1572,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...v0.9.0
 [0.8.3]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.2...v0.8.3
