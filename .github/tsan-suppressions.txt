@@ -2,3 +2,8 @@
 # ThreadSanitizer does not see that as an ordering and reports every first
 # event of a socket. Nothing of this project runs below these frames.
 race:tokio::runtime::io::driver
+# SQLite reads and writes the WAL index header without a lock and detects a torn
+# read by its two copies and checksum. sqlite3.c documents the report as a false
+# positive (tag-20200519-1).
+race:walIndexTryHdr
+race:walIndexWriteHdr
