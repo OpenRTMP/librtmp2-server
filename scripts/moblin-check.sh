@@ -26,6 +26,8 @@ case "$2" in
 esac
 BIN=$3
 ARTIFACTS=$4
+: "${SIMULATOR_UDID:?SIMULATOR_UDID must give the booted simulator}"
+: "${MOBLIN_BUNDLE:?MOBLIN_BUNDLE must give the installed Moblin bundle id}"
 mkdir -p "$ARTIFACTS"
 rm -f "$ARTIFACTS/went-live"
 # The server refuses a database path with a symlink in it, and macOS's
@@ -50,6 +52,7 @@ cleanup() {
     fi
     interop_stop
     cp "$INTEROP_WORK/server.log" "$ARTIFACTS/" 2>/dev/null || true
+    rm -rf "$INTEROP_WORK"
 }
 trap cleanup EXIT
 
