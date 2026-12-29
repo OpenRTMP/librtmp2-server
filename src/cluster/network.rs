@@ -2538,6 +2538,7 @@ mod tests {
     // ---- served control plane: admin / topology / heartbeat ----------------
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn control_plane_dispatches_member_requests() {
         let node = raft_node(100).await;
         let ctl = serve_ctl(node.raft.clone(), None, None).await;
@@ -2762,6 +2763,7 @@ mod tests {
     /// succeeds, an unreachable peer fails, and a peer that never answers hits
     /// the round-trip budget.
     #[tokio::test]
+    #[serial_test::serial]
     async fn heartbeat_reports_success_failure_and_timeout() {
         let addr = fake_ctl(vec![ControlMessage::AdminOk]).await;
         assert!(
@@ -2823,6 +2825,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn control_plane_join_flow() {
         let node = raft_node(100).await;
         let ctl = serve_ctl(node.raft.clone(), None, None).await;
@@ -2923,6 +2926,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn control_plane_over_mutual_tls() {
         let node = raft_node(100).await;
         let (server_cfg, _) = tls_for(2);
@@ -2949,6 +2953,7 @@ mod tests {
     // ---- client helpers against scripted responses --------------------------
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn join_follows_forward_to_leader_redirects() {
         let leader = fake_ctl(vec![ControlMessage::JoinResponse {
             ok: true,
@@ -3101,6 +3106,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn client_helpers_map_error_and_unexpected_responses() {
         let admin_err = || ControlMessage::AdminErr {
             message: "nope".into(),
@@ -3254,6 +3260,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn raft_rpcs_roundtrip_through_control_plane() {
         let node = raft_node(100).await;
         let ctl = serve_ctl(node.raft.clone(), None, None).await;
@@ -3286,6 +3293,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn raft_rpcs_map_remote_errors_and_bad_payloads() {
         let fatal = || RaftError::<TypeConfig>::Fatal(Fatal::Stopped);
         let remote_append =
@@ -3394,6 +3402,7 @@ mod tests {
     // ---- client writes and membership changes -------------------------------
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn client_write_and_membership_on_uninitialized_node() {
         let node = raft_node(100).await;
         // No forward context: a follower without a leader drops the request.
@@ -3533,6 +3542,7 @@ mod tests {
         assert!(format!("{err:?}").contains("timed out"));
     }
     #[tokio::test]
+    #[serial_test::serial]
     async fn follower_forwards_client_write_to_leader() {
         // Leader (id 1) and a learner (id 2), each serving the control plane.
         let leader = raft_node(1).await;
@@ -3615,6 +3625,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn serve_control_plane_binds_and_reports_conflicts() {
         let node = raft_node(100).await;
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
