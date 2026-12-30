@@ -442,7 +442,7 @@ def relay(cfg):
         time.sleep(0.5)
 
 
-@check("publish: a second publisher does not take over a live stream")
+@check("publish: a second publisher with the key takes the stream over")
 def second_publisher(cfg):
     with Client() as first, Client() as viewer:
         stream = first.publish(cfg.app, cfg.publish_key)
@@ -451,11 +451,13 @@ def second_publisher(cfg):
         viewer.play(cfg.app, cfg.play_key)
         viewer.status(PLAY_START)
         with Client() as second:
-            second.publish(cfg.app, cfg.publish_key)
-            second.refused()
-        mark = INTER + b"after"
-        first.message(VIDEO, mark, stream, 6, 40)
-        viewer.until(lambda m: m[3] == mark, "media of the first publisher")
+            stream = second.publish(cfg.app, cfg.publish_key)
+            second.status(PUBLISH_START)
+            first.closed_within(TIMEOUT)
+            media(second, stream)
+            mark = INTER + b"after"
+            second.message(VIDEO, mark, stream, 6, 40)
+            viewer.until(lambda m: m[3] == mark, "media of the second publisher")
     time.sleep(0.5)
 
 

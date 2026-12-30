@@ -19,9 +19,9 @@ use crate::logger;
 use crate::rtmp_bridge::{DbRtmpBridge, RtmpEventHandler};
 use crate::server::{
     AUTH_COMPLETIONS_RX, AUTH_WORKER, POLL_INTERVAL_MS, REVOKED_VIEWER_GRACE_MS, RTMP_BRIDGE,
-    TrackedConn, clear_rtmp_poll_server, live_stream_ids_for_deleted_markers,
-    process_server_connections, rtmp_media_cb, rtmp_play_auth_cb, rtmp_publish_auth_cb,
-    set_rtmp_poll_server,
+    TrackedConn, clear_rtmp_poll_server, confirm_displaced_publishers_gone,
+    live_stream_ids_for_deleted_markers, process_server_connections, rtmp_media_cb,
+    rtmp_play_auth_cb, rtmp_publish_auth_cb, set_rtmp_poll_server,
 };
 
 static TEST_RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -203,6 +203,8 @@ impl TestServer {
                     tracked.remove(&conn_id);
                     rtmp_bridge.on_close(conn_id);
                 }
+
+                confirm_displaced_publishers_gone(&server, &rtmp_bridge, 0, 0);
 
                 // Prune transient drain markers once no local session references
                 // them; keep HTTP sticky markers until finalize/rollback.

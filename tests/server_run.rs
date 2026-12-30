@@ -373,6 +373,68 @@ fn run_with_shards_relays_across_shards() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A reconnecting encoder replaces its old connection, which the server
+/// still considers alive, on the first attempt, and a connected viewer keeps
+/// receiving media.
+fn publisher_takeover(shards: &str, rtmp_port: u16, http_port: u16) {
+    // SAFETY: serial test; see `RunningServer::start`.
+    unsafe { std::env::set_var("LRTMP2_RTMP_SHARDS", shards) };
+    let dir = temp_dir(&format!("takeover-{shards}"));
+    let server = RunningServer::start(&dir, rtmp_port, http_port, None);
+    server.create_stream("takeover");
+    let rtmp_port = server.rtmp_port;
+    let result = thread::spawn(move || -> Result<(), ErrorCode> {
+        let url = format!("rtmp://127.0.0.1:{rtmp_port}/live/{PUB_KEY}");
+        let mut publisher = Client::new();
+        publisher.connect(&url)?;
+        publisher.publish()?;
+        send_keyframe(&mut publisher, 0)?;
+        let mut player = Client::new();
+        player.on_frame_cb = Some(on_player_frame);
+        player.connect(&format!("rtmp://127.0.0.1:{rtmp_port}/live/{PLAY_KEY}"))?;
+        player.play()?;
+
+        // More rounds than the auth-failure limit allows failures.
+        let mut replaced = Vec::new();
+        for round in 0..12 {
+            let mut next = Client::new();
+            next.connect(&url)?;
+            next.publish()?;
+            replaced.push(std::mem::replace(&mut publisher, next));
+            PLAYER_FRAMES.store(0, Ordering::SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut ts = 0;
+            while PLAYER_FRAMES.load(Ordering::SeqCst) < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "no media for the viewer after takeover {round}"
+                );
+                send_keyframe(&mut publisher, ts)?;
+                ts += 40;
+                player.poll(10)?;
+            }
+        }
+        Ok(())
+    })
+    .join();
+    unsafe { std::env::remove_var("LRTMP2_RTMP_SHARDS") };
+    result.unwrap().expect("every takeover succeeds");
+    server.stop().expect("run_until returns Ok after shutdown");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
+fn publisher_takeover_on_one_shard() {
+    publisher_takeover("1", 19795, 19796);
+}
+
+#[test]
+#[serial]
+fn publisher_takeover_across_shards() {
+    publisher_takeover("4", 19797, 19798);
+}
+
 struct StopOnDrop<'a>(&'a AtomicBool);
 
 impl Drop for StopOnDrop<'_> {

@@ -280,6 +280,7 @@ fn shard_count_for(
 const AUTO_SHARDS_MAX: usize = 4;
 
 /// One message on a shard's cross-shard relay inbox.
+#[derive(Clone)]
 enum ShardRelayMsg {
     /// A frame from a publisher on another shard, to inject for local viewers.
     Frame(librtmp2::RelayFrame),
@@ -288,6 +289,9 @@ enum ShardRelayMsg {
     /// external feed until the stale-route timeout (120 s), rejecting a
     /// publisher that reconnected and happened to land on that shard.
     RouteEnded { app: String, stream_name: String },
+    /// A publisher that lost its stream to a newer one is gone. Follows its
+    /// `RouteEnded`, so the receiving shard no longer holds its route.
+    DisplacedPublisherGone(u64),
 }
 
 /// Routes (`app`, `stream_name`) this shard's own publishers have relayed to
@@ -1189,11 +1193,103 @@ fn apply_auth_completion(
     }
 }
 
+thread_local! {
+    /// Granted publishes of this poll thread that wait until the publisher
+    /// they replace is gone (see `DbRtmpBridge::waits_for_displaced_publisher`).
+    static HELD_PUBLISHES: RefCell<Vec<AuthCompletion>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Applies `completion`, or holds it back while the publisher it replaces
+/// still occupies the route. Returns whether it was applied.
+fn apply_or_hold_auth_completion(
+    server: &mut librtmp2::server::Server,
+    tracked: &HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+    completion: AuthCompletion,
+) -> bool {
+    if completion.kind == AuthKind::Publish
+        && completion.allow
+        && rtmp_bridge.waits_for_displaced_publisher(completion.conn_id)
+    {
+        HELD_PUBLISHES.with(|held| held.borrow_mut().push(completion));
+        return false;
+    }
+    apply_auth_completion(server, tracked, &completion);
+    true
+}
+
+/// Drops a connection's transport and queues its bridge cleanup.
+fn close_connection(
+    conn: &mut librtmp2::session::conn::Conn,
+    tracked: &mut HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+) {
+    let conn_id = conn.conn_id;
+    conn.relay_enabled = false;
+    conn.relay_key.clear();
+    conn.pending_relay.clear();
+    tracked.remove(&conn_id);
+    close_conn_off_poll_thread(rtmp_bridge, conn_id);
+    clear_publish_generation(conn_id);
+    // Drop the transport instead of removing the Conn: the library
+    // reaps it on the next poll and runs its full teardown
+    // (`release_all_publish_routes` plus the publisher cache keys),
+    // which removing it from `server.connections` here would bypass
+    // -- leaving the publish route claimed by a dead conn_id and the
+    // next publisher of that route refused with Publish.BadName.
+    conn.disconnect_transport();
+}
+
+/// Closes this server's connections whose stream a newer publisher took
+/// over. Returns whether there were any.
+fn close_displaced_publishers(
+    server: &mut librtmp2::server::Server,
+    tracked: &mut HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+) -> bool {
+    let displaced = rtmp_bridge.displaced_conns();
+    if displaced.is_empty() {
+        return false;
+    }
+    let mut closed = false;
+    for conn in &mut server.connections {
+        if conn.client_fd >= 0 && displaced.contains(&conn.conn_id) {
+            close_connection(conn, tracked, rtmp_bridge);
+            closed = true;
+        }
+    }
+    closed
+}
+
+/// Reports displaced publishers of this shard that the library has dropped,
+/// and returns them. Their successors start once the `other_shards` have
+/// released the route as well.
+pub(crate) fn confirm_displaced_publishers_gone(
+    server: &librtmp2::server::Server,
+    rtmp_bridge: &DbRtmpBridge,
+    shard_index: usize,
+    other_shards: usize,
+) -> Vec<u64> {
+    let mut gone = rtmp_bridge.displaced_conns();
+    gone.retain(|&conn_id| {
+        shard_for_conn_id(conn_id) == shard_index
+            && !server.connections.iter().any(|c| c.conn_id == conn_id)
+    });
+    for &conn_id in &gone {
+        rtmp_bridge.displaced_conn_gone(conn_id, other_shards);
+    }
+    gone
+}
+
 fn drain_auth_completions(
     server: &mut librtmp2::server::Server,
     tracked: &HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
 ) -> bool {
     let mut any_completed = false;
+    for completion in HELD_PUBLISHES.with(RefCell::take) {
+        any_completed |= apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
+    }
     // Sharded RTMP thread: drain this shard's own fan-out receiver instead
     // of the single global one (see `SHARD_AUTH_COMPLETIONS_RX`).
     let handled_locally = SHARD_AUTH_COMPLETIONS_RX.with(|cell| {
@@ -1202,8 +1298,8 @@ fn drain_auth_completions(
             return false;
         };
         while let Ok(completion) = rx.try_recv() {
-            any_completed = true;
-            apply_auth_completion(server, tracked, &completion);
+            any_completed |=
+                apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
         }
         true
     });
@@ -1218,8 +1314,7 @@ fn drain_auth_completions(
         return false;
     };
     while let Ok(completion) = rx.try_recv() {
-        any_completed = true;
-        apply_auth_completion(server, tracked, &completion);
+        any_completed |= apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
     }
     any_completed
 }
@@ -1522,8 +1617,11 @@ pub(crate) fn process_server_connections(
     revoked_now: &HashSet<String>,
     idle_timeout: Duration,
 ) -> (HashSet<u64>, bool) {
-    let just_authorized =
-        drain_auth_completions(server, tracked) | FAST_AUTH_ALLOWED.with(std::cell::Cell::take);
+    // Re-polls at once like an authorization: only the next poll frees the
+    // route for the publisher that took over.
+    let just_authorized = close_displaced_publishers(server, tracked, rtmp_bridge)
+        | drain_auth_completions(server, tracked, rtmp_bridge)
+        | FAST_AUTH_ALLOWED.with(std::cell::Cell::take);
 
     let mut current_ids = HashSet::new();
     let mut reject_indices = Vec::new();
@@ -1823,20 +1921,7 @@ pub(crate) fn process_server_connections(
         if let Some(conn) = server.connections.get_mut(idx)
             && conn.client_fd >= 0
         {
-            let conn_id = conn.conn_id;
-            conn.relay_enabled = false;
-            conn.relay_key.clear();
-            conn.pending_relay.clear();
-            tracked.remove(&conn_id);
-            close_conn_off_poll_thread(rtmp_bridge, conn_id);
-            clear_publish_generation(conn_id);
-            // Drop the transport instead of removing the Conn: the library
-            // reaps it on the next poll and runs its full teardown
-            // (`release_all_publish_routes` plus the publisher cache keys),
-            // which removing it from `server.connections` here would bypass
-            // -- leaving the publish route claimed by a dead conn_id and the
-            // next publisher of that route refused with Publish.BadName.
-            conn.disconnect_transport();
+            close_connection(conn, tracked, rtmp_bridge);
         }
     }
 
@@ -2661,7 +2746,7 @@ fn run_rtmp_shard(shared: Arc<ShardShared>, spec: ShardSpec) {
         readable: None,
         readiness: ReadinessWaiter::new(spec.wake),
         exported_routes: ExportedRoutes::default(),
-        pending_route_ends: Vec::new(),
+        pending_notices: Vec::new(),
         shared,
     };
     shard.run(&mut server);
@@ -2757,30 +2842,27 @@ fn republished_during_poll(before: &HashMap<u64, u64>, conn_id: u64, generation:
     before.get(&conn_id).is_some_and(|b| *b != generation)
 }
 
-/// Queues this tick's frames, then any pending route-end notices for
-/// `target` (after the frames, so a route is released only once its last
-/// frames are in). Returns whether anything was queued.
+/// Queues this tick's frames, then any pending notices for `target` (after
+/// the frames, so a route is released only once its last frames are in), in
+/// order. Returns whether anything was queued.
 fn send_to_shard(
     tx: &std::sync::mpsc::SyncSender<ShardRelayMsg>,
     target: usize,
     frames: &[librtmp2::RelayFrame],
-    pending_route_ends: &mut Vec<(usize, String, String)>,
+    pending_notices: &mut Vec<(usize, ShardRelayMsg)>,
 ) -> bool {
     let mut sent = false;
     for frame in frames {
         sent |= tx.try_send(ShardRelayMsg::Frame(frame.clone())).is_ok();
     }
-    pending_route_ends.retain(|(t, app, stream_name)| {
-        if *t != target {
+    let mut full = false;
+    pending_notices.retain(|(t, notice)| {
+        if *t != target || full {
             return true;
         }
-        let msg = ShardRelayMsg::RouteEnded {
-            app: app.clone(),
-            stream_name: stream_name.clone(),
-        };
-        let queued = tx.try_send(msg).is_ok();
-        sent |= queued;
-        !queued
+        full = tx.try_send(notice.clone()).is_err();
+        sent |= !full;
+        full
     });
     sent
 }
@@ -2838,10 +2920,10 @@ struct ShardLoop {
     readable: Option<HashSet<u64>>,
     readiness: ReadinessWaiter,
     exported_routes: ExportedRoutes,
-    /// Route-end notices that didn't fit a full inbox yet: (target shard,
-    /// app, stream_name). Unlike frames these must not be dropped, so
-    /// they're retried every tick.
-    pending_route_ends: Vec<(usize, String, String)>,
+    /// Notices that didn't fit a full inbox yet, with their target shard.
+    /// Unlike frames these must not be dropped, so they're retried every
+    /// tick.
+    pending_notices: Vec<(usize, ShardRelayMsg)>,
 }
 
 /// Connection ids of connections currently publishing.
@@ -2938,7 +3020,14 @@ impl ShardLoop {
                 (Vec::new(), Vec::new())
             };
         self.feed_media_outputs(&exported_frames, &generations_before);
-        self.relay_to_other_shards(&current_ids, &exported_frames);
+        let other_shards = self.relay_txs.as_ref().map_or(0, |txs| txs.len() - 1);
+        let displaced_gone = confirm_displaced_publishers_gone(
+            server,
+            &self.shared.bridge,
+            self.index,
+            other_shards,
+        );
+        self.relay_to_other_shards(&current_ids, &exported_frames, &displaced_gone);
         // Frames injected here are only fanned out to this shard's viewers
         // inside the next `server.poll`, so re-poll immediately (below)
         // rather than holding them for a tick.
@@ -3055,6 +3144,7 @@ impl ShardLoop {
         &mut self,
         current_ids: &HashSet<u64>,
         frames: &[librtmp2::RelayFrame],
+        displaced_gone: &[u64],
     ) {
         let Some(txs) = self.relay_txs.clone() else {
             return;
@@ -3075,17 +3165,24 @@ impl ShardLoop {
             .filter(|conn_id| current_ids.contains(conn_id))
             .collect();
         ended.extend(self.exported_routes.take_ended(&publishing));
-        for (app, stream_name) in ended {
+        let notices = ended
+            .into_iter()
+            .map(|(app, stream_name)| ShardRelayMsg::RouteEnded { app, stream_name })
+            .chain(
+                displaced_gone
+                    .iter()
+                    .map(|&conn_id| ShardRelayMsg::DisplacedPublisherGone(conn_id)),
+            );
+        for notice in notices {
             for i in (0..txs.len()).filter(|&i| i != self.index) {
-                self.pending_route_ends
-                    .push((i, app.clone(), stream_name.clone()));
+                self.pending_notices.push((i, notice.clone()));
             }
         }
         for (i, tx) in txs.iter().enumerate() {
             if i == self.index {
                 continue;
             }
-            let sent = send_to_shard(tx, i, frames, &mut self.pending_route_ends);
+            let sent = send_to_shard(tx, i, frames, &mut self.pending_notices);
             if sent && let Some(wake) = &self.shared.all_wakes[i] {
                 wake.signal();
             }
@@ -3112,6 +3209,9 @@ impl ShardLoop {
                 }
                 ShardRelayMsg::RouteEnded { app, stream_name } => {
                     server.release_injected_route(&app, &stream_name);
+                }
+                ShardRelayMsg::DisplacedPublisherGone(conn_id) => {
+                    self.shared.bridge.displaced_route_released(conn_id);
                 }
             }
         }
@@ -4045,7 +4145,11 @@ mod tests {
         let tracked: HashMap<u64, TrackedConn> = HashMap::new();
 
         // Nothing queued: the poll loop must not force a fast follow-up tick.
-        assert!(!drain_auth_completions(&mut server, &tracked));
+        assert!(!drain_auth_completions(
+            &mut server,
+            &tracked,
+            &idle_bridge()
+        ));
 
         // conn_id 999 doesn't exist on this server, so resolving it is a
         // harmless no-op (see `Server::complete_publish_authorization`) --
@@ -4067,12 +4171,12 @@ mod tests {
         }
 
         assert!(
-            drain_auth_completions(&mut server, &tracked),
+            drain_auth_completions(&mut server, &tracked, &idle_bridge()),
             "a drained completion must be reported so the poll loop can skip \
              the idle sleep on this tick"
         );
         assert!(
-            !drain_auth_completions(&mut server, &tracked),
+            !drain_auth_completions(&mut server, &tracked, &idle_bridge()),
             "the channel is now empty; no fast follow-up is needed"
         );
         assert_eq!(
@@ -4098,7 +4202,11 @@ mod tests {
         if let Ok(mut guard) = AUTH_COMPLETIONS_RX.lock() {
             *guard = Some(rx2);
         }
-        assert!(drain_auth_completions(&mut server, &tracked_with_conn));
+        assert!(drain_auth_completions(
+            &mut server,
+            &tracked_with_conn,
+            &idle_bridge()
+        ));
         assert_eq!(super::publisher_generation(999), 0);
         super::clear_publish_generation(999);
 
@@ -4466,6 +4574,38 @@ mod tests {
     }
 
     #[test]
+    fn notices_keep_their_order_when_a_shard_inbox_is_full() {
+        use super::{ShardRelayMsg, send_to_shard};
+        let route_ended = ShardRelayMsg::RouteEnded {
+            app: "live".into(),
+            stream_name: "s1".into(),
+        };
+        let mut pending = vec![
+            (1, route_ended.clone()),
+            (2, route_ended),
+            (1, ShardRelayMsg::DisplacedPublisherGone(7)),
+        ];
+        let (tx, rx) = sync_channel(1);
+        assert!(send_to_shard(&tx, 1, &[], &mut pending));
+        assert!(!send_to_shard(&tx, 1, &[], &mut pending));
+        assert_eq!(pending.len(), 2);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ShardRelayMsg::RouteEnded { .. })
+        ));
+        assert!(send_to_shard(&tx, 1, &[], &mut pending));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ShardRelayMsg::DisplacedPublisherGone(7))
+        ));
+        assert!(matches!(pending[..], [(2, _)]));
+    }
+
+    fn idle_bridge() -> Arc<DbRtmpBridge> {
+        bridge_with_streams(&[]).1
+    }
+
+    #[test]
     #[serial_test::serial]
     fn sharded_thread_drains_only_its_own_completion_receiver() {
         // The shard receiver is thread-local; run on a fresh thread so it
@@ -4491,7 +4631,11 @@ mod tests {
 
             let (tx, rx) = sync_channel(4);
             super::set_shard_auth_completions_rx(rx);
-            assert!(!drain_auth_completions(&mut server, &tracked));
+            assert!(!drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
 
             tx.send(AuthCompletion {
                 kind: AuthKind::Play,
@@ -4502,8 +4646,16 @@ mod tests {
                 player_id: None,
             })
             .unwrap();
-            assert!(drain_auth_completions(&mut server, &tracked));
-            assert!(!drain_auth_completions(&mut server, &tracked));
+            assert!(drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
+            assert!(!drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
 
             let global = AUTH_COMPLETIONS_RX.lock().unwrap().take().unwrap();
             assert_eq!(global.try_recv().unwrap().conn_id, 5);
@@ -5221,6 +5373,31 @@ mod tests {
         assert!(h.entry().stream_id.is_empty());
         assert!(h.conn().relay_key.is_empty());
         assert!(!h.conn().relay_enabled);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn poll_pass_closes_a_publisher_whose_stream_was_taken_over() {
+        let mut h = PollHarness::new(&["pub1"]);
+        h.publish("pub1");
+        h.set_session(true, false);
+        h.tick();
+        let key = sample_stream("pub1").publish_key;
+        let successor = h.conn_id + 1;
+        assert!(h.bridge.authorize_publish(successor, "live", &key).is_ok());
+        assert!(h.bridge.waits_for_displaced_publisher(successor));
+
+        let (_, repoll) = h.tick_with(&HashSet::new(), &HashSet::new(), NO_IDLE_EVICTION);
+        assert!(repoll, "the route is freed by the next poll");
+        super::confirm_displaced_publishers_gone(&h.server, &h.bridge, 0, 0);
+        assert!(
+            h.bridge.waits_for_displaced_publisher(successor),
+            "the library still holds the old connection"
+        );
+        h.assert_closed();
+        super::confirm_displaced_publishers_gone(&h.server, &h.bridge, 0, 0);
+        assert!(!h.bridge.waits_for_displaced_publisher(successor));
+        assert!(h.bridge.has_publisher(successor));
     }
 
     #[test]

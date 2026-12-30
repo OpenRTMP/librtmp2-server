@@ -9,8 +9,9 @@
 # - packet-loss       10 % of the packets are lost in both directions; the
 #                     stream stays live and a viewer records media.
 # - publisher-killed  the publisher dies and comes back with the same key.
-# - publisher-gone    the publisher's network vanishes without a FIN or RST;
-#                     the server ends the session and accepts a new publisher.
+# - publisher-gone    the publisher's network vanishes without a FIN or RST; a
+#                     reconnect takes the stream over at once, and without one
+#                     the server ends the session.
 # - stalled-viewer    one viewer stops reading; the publisher and a second
 #                     viewer are not affected.
 #
@@ -131,18 +132,31 @@ publisher_killed() {
     interop_assert_media "$ARTIFACTS/viewer.flv" 100
 }
 
-publisher_gone() {
-    publish publisher 120
+# lose_publisher: discard all packets of the newest publisher connection.
+lose_publisher() {
     local port
-    interop_wait_live 25
     port=$(sed -n 's/.*publisher connected from 127\.0\.0\.1:\([0-9]*\).*/\1/p' \
         "$INTEROP_WORK/server.log" | tail -1)
     [[ -n "$port" ]] || { echo "FAIL: no connection of the publisher found" >&2; return 1; }
     interop_log "network of the publisher (port $port) is gone"
     drop --sport "$port"
     drop --dport "$port"
+}
+
+publisher_gone() {
+    publish publisher 120
+    interop_wait_live 25
+    lose_publisher
+    sleep 1
+    # One attempt: a refused publish ends ffmpeg.
+    publish publisher-2 120
+    local second=$SPAWN_PID
+    sleep 4
+    kill -0 "$second" 2>/dev/null || { echo "FAIL: the reconnect was refused" >&2; return 1; }
+    interop_assert_publisher 500 5 3
+    lose_publisher
     wait_offline 60
-    publish publisher-2 30
+    publish publisher-3 30
     interop_wait_live 25
     interop_assert_publisher 500 5 3
 }
