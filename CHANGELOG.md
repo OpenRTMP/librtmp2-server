@@ -24,8 +24,8 @@ begin at `1.0.0`.
   reconnect to the node that holds the old connection.
 - Release version `0.9.2` → `0.10.0`.
 - Dependency updates: `openssl-src` 400.1.1 (OpenSSL 4.1.1), `reqwest` 0.13.6,
-  `hyper-util` 0.1.23, `tower-http` 0.7.1, `bitflags` 2.13.3 and
-  `data-encoding` 2.12.0.
+  `hyper-util` 0.1.23, `tower-http` 0.7.1, `serde_json` 1.0.158, `bitflags`
+  2.13.3 and `data-encoding` 2.12.0.
 - CI only: `softprops/action-gh-release` 3.1.1, `taiki-e/install-action`
   2.91.9 and 2.91.10, the fuzz and sanitizer workflows use a pinned nightly
   Rust that Renovate updates, and the benchmark documentation is refreshed from
