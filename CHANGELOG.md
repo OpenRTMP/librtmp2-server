@@ -13,6 +13,8 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-30
+
 ### Changed
 - A publish with a valid `publish_key` now takes the stream over from the
   connection that currently publishes it, and the server closes that
@@ -20,11 +22,27 @@ begin at `1.0.0`.
   reconnect; before, it was refused for about 15 seconds until the server
   noticed that the old connection was dead. In a cluster, this applies to a
   reconnect to the node that holds the old connection.
+- Release version `0.9.2` → `0.10.0`.
+- Dependency updates: `openssl-src` 400.1.1 (OpenSSL 4.1.1), `reqwest` 0.13.6,
+  `hyper-util` 0.1.23, `tower-http` 0.7.1, `bitflags` 2.13.3 and
+  `data-encoding` 2.12.0.
+- CI only: `softprops/action-gh-release` 3.1.1, `taiki-e/install-action`
+  2.91.9 and 2.91.10, the fuzz and sanitizer workflows use a pinned nightly
+  Rust that Renovate updates, and the benchmark documentation is refreshed from
+  the latest CI runs.
 
 ### Fixed
 - A refused publish with a valid key whose stream is in use no longer counts
   towards the authentication failure limit. An encoder that retried once per
   second could lock itself out for about a minute.
+
+### Tests
+- The cluster network tests that share the authentication failure tracker run
+  one after another (#467).
+- ThreadSanitizer no longer reports the documented false positive in SQLite's
+  WAL index (#462).
+- The Moblin check stops with a clear message when the simulator settings are
+  missing, and removes its working directory at the end (#463).
 
 ## [0.9.2] — 2026-12-28
 
@@ -1585,7 +1603,8 @@ plaintext RTMP and RTMPS.
 ### Planned
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.8.3...v0.9.0
