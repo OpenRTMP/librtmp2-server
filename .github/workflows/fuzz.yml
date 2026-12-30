@@ -47,14 +47,14 @@ jobs:
           workspaces: fuzz
 
       - name: Install cargo-fuzz
-        run: cargo +nightly-2026-12-27 install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --locked
 
       - name: Fuzz
         env:
           TARGET: ${{ matrix.target }}
           FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '600' || inputs.fuzz_seconds || '60' }}
         run: |
-          cargo +nightly-2026-12-27 fuzz run "$TARGET" -- \
+          cargo fuzz run "$TARGET" -- \
             -max_total_time="$FUZZ_SECONDS" -print_final_stats=1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

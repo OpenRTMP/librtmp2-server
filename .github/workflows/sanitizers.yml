@@ -47,5 +47,5 @@ jobs:
 
       - name: Run the unit tests
         run: |
-          cargo +nightly-2026-12-27 test --locked --lib --features cluster,test-support \
+          cargo test --locked --lib --features cluster,test-support \
             -Zbuild-std --target x86_64-unknown-linux-gnu -- --test-threads=1
