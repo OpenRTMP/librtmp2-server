@@ -214,6 +214,23 @@ impl PendingDeactivation {
 /// live in a per-connection map entry, captured at publish/play time — so
 /// closing one connection can never touch another connection's row, unlike
 /// state keyed only by stream id.
+/// A connection that lost its stream to a newer publisher.
+struct DisplacedPublisher {
+    stream_id: String,
+    state: DisplacedState,
+}
+
+#[derive(PartialEq, Eq)]
+enum DisplacedState {
+    /// Its session is still being ended, which can fail: leave it alone.
+    Ending,
+    /// Its session has ended: the poll loop closes the connection.
+    Ended,
+    /// The connection is gone; this many other shards still have to release
+    /// the route they hold for its relayed media.
+    Gone(usize),
+}
+
 pub struct DbRtmpBridge {
     db: Arc<Db>,
     conns: Mutex<HashMap<ConnId, ConnState>>,
@@ -254,7 +271,7 @@ pub struct DbRtmpBridge {
     /// took over, with the stream. The poll loop closes them and removes the
     /// entry once the library has dropped the connection; the new publisher
     /// starts only then, because the old one still holds the media route.
-    displaced_publishers: Mutex<HashMap<ConnId, String>>,
+    displaced_publishers: Mutex<HashMap<ConnId, DisplacedPublisher>>,
     /// Rows deactivated by takeovers in the auth worker's current batch, so
     /// a failed commit can deactivate them again.
     displaced_rows: Mutex<Vec<Publisher>>,
@@ -1385,9 +1402,13 @@ impl DbRtmpBridge {
         };
         // Before the role is cleared: a fast-path publish that finds the
         // stream free must also find this entry.
-        self.displaced_publishers
-            .lock()
-            .insert(old_conn, stream_id.to_string());
+        self.displaced_publishers.lock().insert(
+            old_conn,
+            DisplacedPublisher {
+                stream_id: stream_id.to_string(),
+                state: DisplacedState::Ending,
+            },
+        );
         self.release_publisher(old_conn);
         if self
             .session_rows(old_conn)
@@ -1397,6 +1418,9 @@ impl DbRtmpBridge {
             // The deactivation failed, so the old session goes on.
             self.displaced_publishers.lock().remove(&old_conn);
             return false;
+        }
+        if let Some(entry) = self.displaced_publishers.lock().get_mut(&old_conn) {
+            entry.state = DisplacedState::Ended;
         }
         self.displaced_rows.lock().push(row);
         crate::log_info!(
@@ -1408,13 +1432,37 @@ impl DbRtmpBridge {
 
     /// Connections to close because a newer publisher took their stream over.
     pub(crate) fn displaced_conns(&self) -> Vec<ConnId> {
-        self.displaced_publishers.lock().keys().copied().collect()
+        self.displaced_publishers
+            .lock()
+            .iter()
+            .filter(|(_, displaced)| displaced.state == DisplacedState::Ended)
+            .map(|(&conn, _)| conn)
+            .collect()
     }
 
-    /// The library has dropped `conn`, so the publisher that took over its
-    /// stream may start.
-    pub(crate) fn displaced_conn_gone(&self, conn: ConnId) {
-        self.displaced_publishers.lock().remove(&conn);
+    /// The library has dropped `conn`. The publisher that took over its
+    /// stream may start once `other_shards` shards have called
+    /// [`Self::displaced_route_released`].
+    pub(crate) fn displaced_conn_gone(&self, conn: ConnId, other_shards: usize) {
+        let mut displaced = self.displaced_publishers.lock();
+        if other_shards == 0 {
+            displaced.remove(&conn);
+        } else if let Some(entry) = displaced.get_mut(&conn) {
+            entry.state = DisplacedState::Gone(other_shards);
+        }
+    }
+
+    /// One more shard has released the route it held for media of `conn`.
+    pub(crate) fn displaced_route_released(&self, conn: ConnId) {
+        let mut displaced = self.displaced_publishers.lock();
+        let Some(DisplacedState::Gone(left)) = displaced.get_mut(&conn).map(|d| &mut d.state)
+        else {
+            return;
+        };
+        *left -= 1;
+        if *left == 0 {
+            displaced.remove(&conn);
+        }
     }
 
     /// Whether `conn` holds a publisher whose stream another connection is
@@ -1426,7 +1474,7 @@ impl DbRtmpBridge {
         self.displaced_publishers
             .lock()
             .iter()
-            .any(|(&id, stream_id)| id != conn && *stream_id == row.stream_id)
+            .any(|(&id, displaced)| id != conn && displaced.stream_id == row.stream_id)
     }
 
     /// Takes the rows deactivated by takeovers since the last call.
@@ -1958,7 +2006,7 @@ impl DbRtmpBridge {
                 .displaced_publishers
                 .lock()
                 .values()
-                .any(|stream_id| *stream_id == stream.id);
+                .any(|displaced| displaced.stream_id == stream.id);
             let cs = guard.entry(conn).or_default();
             if stream_taken || being_replaced || cs.publisher.is_some() {
                 return None;
@@ -3199,7 +3247,15 @@ mod tests {
                     .is_ok()
             );
         }
-        bridge.displaced_conn_gone(2);
+        // Three other shards may hold the route for relayed media.
+        bridge.displaced_conn_gone(2, 3);
+        assert_eq!(bridge.displaced_conns(), [1]);
+        bridge.displaced_route_released(2);
+        bridge.displaced_route_released(2);
+        assert_eq!(bridge.displaced_publishers.lock().len(), 2);
+        bridge.displaced_route_released(2);
+        bridge.displaced_route_released(2);
+        assert_eq!(bridge.displaced_publishers.lock().len(), 1);
         assert!(bridge.waits_for_displaced_publisher(3));
         // The stream is free, but its route is not: no fast-path publish.
         bridge.on_close(3);
@@ -3208,13 +3264,44 @@ mod tests {
                 .try_fast_authorize_publish(4, "live", &s.publish_key)
                 .is_none()
         );
-        bridge.displaced_conn_gone(1);
+        bridge.displaced_conn_gone(1, 0);
         assert!(bridge.displaced_conns().is_empty());
         assert!(
             bridge
                 .try_fast_authorize_publish(4, "live", &s.publish_key)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_publisher_is_not_closed_while_its_session_is_still_being_ended() {
+        let db = Arc::new(Db::open(":memory:").unwrap());
+        let s = add_stream_with_player(&db, "s1", "pub_k", "pl_k");
+        let bridge = test_bridge(Arc::clone(&db));
+        bridge.on_connect(1, "127.0.0.1:1000");
+        bridge.on_connect(2, "127.0.0.1:1000");
+        assert!(bridge.authorize_publish(1, "live", &s.publish_key).is_ok());
+        std::thread::scope(|scope| {
+            // The database lock blocks the deactivation.
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let db = &db;
+            scope.spawn(move || {
+                db.with_conn(|_| {
+                    locked_tx.send(()).unwrap();
+                    let _ = done_rx.recv();
+                });
+            });
+            locked_rx.recv().unwrap();
+            let takeover = scope.spawn(|| bridge.displace_publisher("s1", 2, "127.0.0.1:1000"));
+            while bridge.displaced_publishers.lock().is_empty() {
+                std::thread::yield_now();
+            }
+            assert!(bridge.displaced_conns().is_empty());
+            done_tx.send(()).unwrap();
+            assert!(takeover.join().unwrap());
+        });
+        assert_eq!(bridge.displaced_conns(), [1]);
     }
 
     #[test]

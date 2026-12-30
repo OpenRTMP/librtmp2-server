@@ -204,7 +204,7 @@ impl TestServer {
                     rtmp_bridge.on_close(conn_id);
                 }
 
-                confirm_displaced_publishers_gone(&server, &rtmp_bridge, 0);
+                confirm_displaced_publishers_gone(&server, &rtmp_bridge, 0, 0);
 
                 // Prune transient drain markers once no local session references
                 // them; keep HTTP sticky markers until finalize/rollback.
