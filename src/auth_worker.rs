@@ -203,6 +203,7 @@ fn batching_allowed(bridge: &DbRtmpBridge) -> bool {
 
 /// Runs `jobs` in order, returning the completion for each authorization.
 fn run_jobs(bridge: &DbRtmpBridge, jobs: Vec<Job>) -> Vec<AuthCompletion> {
+    drop(bridge.take_displaced_rows());
     let mut completions = Vec::with_capacity(jobs.len());
     for job in jobs {
         match job {
@@ -296,6 +297,10 @@ fn run_authorization_group(bridge: &DbRtmpBridge, group: Vec<Job>) -> Vec<AuthCo
             completion.allow = false;
             bridge.force_close(completion.conn_id);
         }
+    }
+    for mut row in bridge.take_displaced_rows() {
+        row.active = false;
+        bridge.db().publisher_update(&row.id.clone(), &row);
     }
     for (conn_id, publisher, player) in before {
         let (publisher_now, player_now) = bridge.session_rows(conn_id);
@@ -620,7 +625,47 @@ mod tests {
     }
 
     #[test]
-    fn burst_of_publishes_allows_exactly_one_per_stream() {
+    fn failed_group_commit_undoes_a_takeover_cleanly() {
+        use crate::db::Stream;
+        let db = Arc::new(Db::open(":memory:").unwrap());
+        let s = Stream {
+            id: "s1".to_string(),
+            name: "S".to_string(),
+            app: "live".to_string(),
+            publish_key: crate::keygen::keygen_stream_key("pub_").unwrap(),
+            play_key: crate::keygen::keygen_stream_key("play_").unwrap(),
+            stats_key: crate::keygen::keygen_stream_key("stats_").unwrap(),
+            enabled: true,
+            ..Default::default()
+        };
+        db.stream_add(&s).unwrap();
+        let deleted = Arc::new(Mutex::new(HashSet::new()));
+        let bridge = Arc::new(DbRtmpBridge::new(Arc::clone(&db), deleted));
+        bridge.set_coordinator(Arc::new(StateCoordinator::standalone(Arc::clone(&db))));
+        let publish = |conn_id: u64| {
+            Job::Authorize(AuthRequest {
+                kind: AuthKind::Publish,
+                conn_id,
+                app: "live".to_string(),
+                stream_key: s.publish_key.clone(),
+                request_id: conn_id,
+            })
+        };
+        for conn_id in 1..=3 {
+            bridge.on_connect(conn_id, "127.0.0.1:1000");
+        }
+        run_jobs(&bridge, vec![publish(1)]);
+        db.fail_next_batch_commit();
+        let completions = run_grouped(&bridge, vec![publish(2), publish(3)]);
+        assert!(completions.iter().all(|c| !c.allow));
+        // The rollback made conn 1's row active again, but conn 1 is already
+        // being closed: nothing may keep the stream blocked.
+        assert!(db.publisher_list(Some("s1")).is_empty());
+        assert!(bridge.displaced_conns().contains(&1));
+    }
+
+    #[test]
+    fn burst_of_publishes_leaves_exactly_one_per_stream() {
         use crate::db::Stream;
         let db = Arc::new(Db::open(":memory:").unwrap());
         let mut keys = Vec::new();
@@ -653,13 +698,13 @@ mod tests {
                 .try_submit(AuthKind::Publish, conn_id, "live", key)
                 .unwrap();
         }
-        let mut allowed = 0;
         for _ in 0..conn_id {
-            if recv_within(&rx, Duration::from_secs(2)).unwrap().allow {
-                allowed += 1;
-            }
+            assert!(recv_within(&rx, Duration::from_secs(2)).unwrap().allow);
         }
-        assert_eq!(allowed, 10, "exactly one publisher per stream");
+        // The later publisher of each stream replaced the earlier one.
+        for conn in 1..=conn_id {
+            assert_eq!(bridge.has_publisher(conn), conn > 10);
+        }
         for i in 0..10 {
             assert_eq!(db.publisher_list(Some(&format!("s{i}"))).len(), 1);
         }

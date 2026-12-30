@@ -13,6 +13,18 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Changed
+- A publish with a valid `publish_key` now takes the stream over from the
+  connection that currently publishes it, and the server closes that
+  connection. An encoder that loses its network is live again on its first
+  reconnect; before, it was refused for about 15 seconds until the server
+  noticed that the old connection was dead.
+
+### Fixed
+- A refused publish with a valid key whose stream is in use no longer counts
+  towards the authentication failure limit. An encoder that retried once per
+  second could lock itself out for about a minute.
+
 ## [0.9.2] — 2026-12-28
 
 ### Changed

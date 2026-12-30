@@ -1189,11 +1189,100 @@ fn apply_auth_completion(
     }
 }
 
+thread_local! {
+    /// Granted publishes of this poll thread that wait until the publisher
+    /// they replace is gone (see `DbRtmpBridge::waits_for_displaced_publisher`).
+    static HELD_PUBLISHES: RefCell<Vec<AuthCompletion>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Applies `completion`, or holds it back while the publisher it replaces
+/// still occupies the route. Returns whether it was applied.
+fn apply_or_hold_auth_completion(
+    server: &mut librtmp2::server::Server,
+    tracked: &HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+    completion: AuthCompletion,
+) -> bool {
+    if completion.kind == AuthKind::Publish
+        && completion.allow
+        && rtmp_bridge.waits_for_displaced_publisher(completion.conn_id)
+    {
+        HELD_PUBLISHES.with(|held| held.borrow_mut().push(completion));
+        return false;
+    }
+    apply_auth_completion(server, tracked, &completion);
+    true
+}
+
+/// Drops a connection's transport and queues its bridge cleanup.
+fn close_connection(
+    conn: &mut librtmp2::session::conn::Conn,
+    tracked: &mut HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+) {
+    let conn_id = conn.conn_id;
+    conn.relay_enabled = false;
+    conn.relay_key.clear();
+    conn.pending_relay.clear();
+    tracked.remove(&conn_id);
+    close_conn_off_poll_thread(rtmp_bridge, conn_id);
+    clear_publish_generation(conn_id);
+    // Drop the transport instead of removing the Conn: the library
+    // reaps it on the next poll and runs its full teardown
+    // (`release_all_publish_routes` plus the publisher cache keys),
+    // which removing it from `server.connections` here would bypass
+    // -- leaving the publish route claimed by a dead conn_id and the
+    // next publisher of that route refused with Publish.BadName.
+    conn.disconnect_transport();
+}
+
+/// Closes this server's connections whose stream a newer publisher took
+/// over. Returns whether there were any.
+fn close_displaced_publishers(
+    server: &mut librtmp2::server::Server,
+    tracked: &mut HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
+) -> bool {
+    let displaced = rtmp_bridge.displaced_conns();
+    if displaced.is_empty() {
+        return false;
+    }
+    let mut closed = false;
+    for conn in &mut server.connections {
+        if conn.client_fd >= 0 && displaced.contains(&conn.conn_id) {
+            close_connection(conn, tracked, rtmp_bridge);
+            closed = true;
+        }
+    }
+    closed
+}
+
+/// Reports displaced publishers of this shard that the library has dropped,
+/// which lets their successors start. Runs after the other shards were told
+/// that the old route ended.
+pub(crate) fn confirm_displaced_publishers_gone(
+    server: &librtmp2::server::Server,
+    rtmp_bridge: &DbRtmpBridge,
+    shard_index: usize,
+) {
+    for conn_id in rtmp_bridge.displaced_conns() {
+        if shard_for_conn_id(conn_id) == shard_index
+            && !server.connections.iter().any(|c| c.conn_id == conn_id)
+        {
+            rtmp_bridge.displaced_conn_gone(conn_id);
+        }
+    }
+}
+
 fn drain_auth_completions(
     server: &mut librtmp2::server::Server,
     tracked: &HashMap<u64, TrackedConn>,
+    rtmp_bridge: &DbRtmpBridge,
 ) -> bool {
     let mut any_completed = false;
+    for completion in HELD_PUBLISHES.with(RefCell::take) {
+        any_completed |= apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
+    }
     // Sharded RTMP thread: drain this shard's own fan-out receiver instead
     // of the single global one (see `SHARD_AUTH_COMPLETIONS_RX`).
     let handled_locally = SHARD_AUTH_COMPLETIONS_RX.with(|cell| {
@@ -1202,8 +1291,8 @@ fn drain_auth_completions(
             return false;
         };
         while let Ok(completion) = rx.try_recv() {
-            any_completed = true;
-            apply_auth_completion(server, tracked, &completion);
+            any_completed |=
+                apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
         }
         true
     });
@@ -1218,8 +1307,7 @@ fn drain_auth_completions(
         return false;
     };
     while let Ok(completion) = rx.try_recv() {
-        any_completed = true;
-        apply_auth_completion(server, tracked, &completion);
+        any_completed |= apply_or_hold_auth_completion(server, tracked, rtmp_bridge, completion);
     }
     any_completed
 }
@@ -1522,8 +1610,11 @@ pub(crate) fn process_server_connections(
     revoked_now: &HashSet<String>,
     idle_timeout: Duration,
 ) -> (HashSet<u64>, bool) {
-    let just_authorized =
-        drain_auth_completions(server, tracked) | FAST_AUTH_ALLOWED.with(std::cell::Cell::take);
+    // Re-polls at once like an authorization: only the next poll frees the
+    // route for the publisher that took over.
+    let just_authorized = close_displaced_publishers(server, tracked, rtmp_bridge)
+        | drain_auth_completions(server, tracked, rtmp_bridge)
+        | FAST_AUTH_ALLOWED.with(std::cell::Cell::take);
 
     let mut current_ids = HashSet::new();
     let mut reject_indices = Vec::new();
@@ -1823,20 +1914,7 @@ pub(crate) fn process_server_connections(
         if let Some(conn) = server.connections.get_mut(idx)
             && conn.client_fd >= 0
         {
-            let conn_id = conn.conn_id;
-            conn.relay_enabled = false;
-            conn.relay_key.clear();
-            conn.pending_relay.clear();
-            tracked.remove(&conn_id);
-            close_conn_off_poll_thread(rtmp_bridge, conn_id);
-            clear_publish_generation(conn_id);
-            // Drop the transport instead of removing the Conn: the library
-            // reaps it on the next poll and runs its full teardown
-            // (`release_all_publish_routes` plus the publisher cache keys),
-            // which removing it from `server.connections` here would bypass
-            // -- leaving the publish route claimed by a dead conn_id and the
-            // next publisher of that route refused with Publish.BadName.
-            conn.disconnect_transport();
+            close_connection(conn, tracked, rtmp_bridge);
         }
     }
 
@@ -2949,6 +3027,7 @@ impl ShardLoop {
         drop(export_hints);
 
         self.close_vanished_conns(&current_ids);
+        confirm_displaced_publishers_gone(server, &self.shared.bridge, self.index);
         self.prune_markers_if_due();
 
         // An authorization applied this tick (e.g. a play just got
@@ -4045,7 +4124,11 @@ mod tests {
         let tracked: HashMap<u64, TrackedConn> = HashMap::new();
 
         // Nothing queued: the poll loop must not force a fast follow-up tick.
-        assert!(!drain_auth_completions(&mut server, &tracked));
+        assert!(!drain_auth_completions(
+            &mut server,
+            &tracked,
+            &idle_bridge()
+        ));
 
         // conn_id 999 doesn't exist on this server, so resolving it is a
         // harmless no-op (see `Server::complete_publish_authorization`) --
@@ -4067,12 +4150,12 @@ mod tests {
         }
 
         assert!(
-            drain_auth_completions(&mut server, &tracked),
+            drain_auth_completions(&mut server, &tracked, &idle_bridge()),
             "a drained completion must be reported so the poll loop can skip \
              the idle sleep on this tick"
         );
         assert!(
-            !drain_auth_completions(&mut server, &tracked),
+            !drain_auth_completions(&mut server, &tracked, &idle_bridge()),
             "the channel is now empty; no fast follow-up is needed"
         );
         assert_eq!(
@@ -4098,7 +4181,11 @@ mod tests {
         if let Ok(mut guard) = AUTH_COMPLETIONS_RX.lock() {
             *guard = Some(rx2);
         }
-        assert!(drain_auth_completions(&mut server, &tracked_with_conn));
+        assert!(drain_auth_completions(
+            &mut server,
+            &tracked_with_conn,
+            &idle_bridge()
+        ));
         assert_eq!(super::publisher_generation(999), 0);
         super::clear_publish_generation(999);
 
@@ -4465,6 +4552,10 @@ mod tests {
         assert_eq!(shard_for_conn_id(1 + 3 * SHARD_ID_SPACE + 17), 3);
     }
 
+    fn idle_bridge() -> Arc<DbRtmpBridge> {
+        bridge_with_streams(&[]).1
+    }
+
     #[test]
     #[serial_test::serial]
     fn sharded_thread_drains_only_its_own_completion_receiver() {
@@ -4491,7 +4582,11 @@ mod tests {
 
             let (tx, rx) = sync_channel(4);
             super::set_shard_auth_completions_rx(rx);
-            assert!(!drain_auth_completions(&mut server, &tracked));
+            assert!(!drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
 
             tx.send(AuthCompletion {
                 kind: AuthKind::Play,
@@ -4502,8 +4597,16 @@ mod tests {
                 player_id: None,
             })
             .unwrap();
-            assert!(drain_auth_completions(&mut server, &tracked));
-            assert!(!drain_auth_completions(&mut server, &tracked));
+            assert!(drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
+            assert!(!drain_auth_completions(
+                &mut server,
+                &tracked,
+                &idle_bridge()
+            ));
 
             let global = AUTH_COMPLETIONS_RX.lock().unwrap().take().unwrap();
             assert_eq!(global.try_recv().unwrap().conn_id, 5);
@@ -5221,6 +5324,31 @@ mod tests {
         assert!(h.entry().stream_id.is_empty());
         assert!(h.conn().relay_key.is_empty());
         assert!(!h.conn().relay_enabled);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn poll_pass_closes_a_publisher_whose_stream_was_taken_over() {
+        let mut h = PollHarness::new(&["pub1"]);
+        h.publish("pub1");
+        h.set_session(true, false);
+        h.tick();
+        let key = sample_stream("pub1").publish_key;
+        let successor = h.conn_id + 1;
+        assert!(h.bridge.authorize_publish(successor, "live", &key).is_ok());
+        assert!(h.bridge.waits_for_displaced_publisher(successor));
+
+        let (_, repoll) = h.tick_with(&HashSet::new(), &HashSet::new(), NO_IDLE_EVICTION);
+        assert!(repoll, "the route is freed by the next poll");
+        super::confirm_displaced_publishers_gone(&h.server, &h.bridge, 0);
+        assert!(
+            h.bridge.waits_for_displaced_publisher(successor),
+            "the library still holds the old connection"
+        );
+        h.assert_closed();
+        super::confirm_displaced_publishers_gone(&h.server, &h.bridge, 0);
+        assert!(!h.bridge.waits_for_displaced_publisher(successor));
+        assert!(h.bridge.has_publisher(successor));
     }
 
     #[test]

@@ -342,6 +342,11 @@ Response:
 - Server: `rtmp://your-server/live`
 - Stream Key: use the `publish_key` returned by `POST /api/v1/streams`
 
+A new connection with the same `publish_key` takes the stream over and the
+server closes the previous publisher. An encoder that lost its network is
+therefore live again on its first reconnect. Two encoders that both use the key
+and reconnect automatically keep replacing each other.
+
 ### View stats (JSON)
 
 ```bash
