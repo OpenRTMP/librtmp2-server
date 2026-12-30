@@ -18,7 +18,8 @@ begin at `1.0.0`.
   connection that currently publishes it, and the server closes that
   connection. An encoder that loses its network is live again on its first
   reconnect; before, it was refused for about 15 seconds until the server
-  noticed that the old connection was dead.
+  noticed that the old connection was dead. In a cluster, this applies to a
+  reconnect to the node that holds the old connection.
 
 ### Fixed
 - A refused publish with a valid key whose stream is in use no longer counts

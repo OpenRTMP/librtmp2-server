@@ -298,9 +298,8 @@ fn run_authorization_group(bridge: &DbRtmpBridge, group: Vec<Job>) -> Vec<AuthCo
             bridge.force_close(completion.conn_id);
         }
     }
-    for mut row in bridge.take_displaced_rows() {
-        row.active = false;
-        bridge.db().publisher_update(&row.id.clone(), &row);
+    for row in bridge.take_displaced_rows() {
+        bridge.deactivate_orphaned_publisher(row);
     }
     for (conn_id, publisher, player) in before {
         let (publisher_now, player_now) = bridge.session_rows(conn_id);

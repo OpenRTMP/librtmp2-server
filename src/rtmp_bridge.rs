@@ -210,10 +210,6 @@ impl PendingDeactivation {
     }
 }
 
-/// DB-backed [`RtmpEventHandler`]. Each connection's role(s) and DB row(s)
-/// live in a per-connection map entry, captured at publish/play time — so
-/// closing one connection can never touch another connection's row, unlike
-/// state keyed only by stream id.
 /// A connection that lost its stream to a newer publisher.
 struct DisplacedPublisher {
     stream_id: String,
@@ -231,6 +227,10 @@ enum DisplacedState {
     Gone(usize),
 }
 
+/// DB-backed [`RtmpEventHandler`]. Each connection's role(s) and DB row(s)
+/// live in a per-connection map entry, captured at publish/play time — so
+/// closing one connection can never touch another connection's row, unlike
+/// state keyed only by stream id.
 pub struct DbRtmpBridge {
     db: Arc<Db>,
     conns: Mutex<HashMap<ConnId, ConnState>>,
@@ -1475,6 +1475,16 @@ impl DbRtmpBridge {
             .lock()
             .iter()
             .any(|(&id, displaced)| id != conn && displaced.stream_id == row.stream_id)
+    }
+
+    /// Deactivates a publisher row that no connection owns any more. A failed
+    /// write is retried by [`Self::retry_pending_deactivations`].
+    pub(crate) fn deactivate_orphaned_publisher(&self, mut row: Publisher) {
+        row.active = false;
+        let pending = PendingDeactivation::Publisher(row);
+        if matches!(pending.deactivate(&self.db), DeactivationOutcome::Failed) {
+            self.pending_deactivations.lock().push(pending);
+        }
     }
 
     /// Takes the rows deactivated by takeovers since the last call.
@@ -3310,6 +3320,7 @@ mod tests {
         let s = add_stream_with_player(&db, "s1", "pub_k", "pl_k");
         let bridge = test_bridge(Arc::clone(&db));
         bridge.on_connect(1, "127.0.0.1:1000");
+        bridge.on_connect(2, "127.0.0.1:1001");
         assert!(bridge.authorize_publish(1, "live", &s.publish_key).is_ok());
         db.with_conn(|c| {
             c.execute_batch(
@@ -3324,6 +3335,29 @@ mod tests {
         assert!(bridge.has_publisher(1));
         assert!(bridge.displaced_conns().is_empty());
         assert!(!bridge.is_auth_rate_limited("127.0.0.1:publish"));
+    }
+
+    #[test]
+    fn orphaned_publisher_deactivation_is_retried_after_a_failed_write() {
+        let db = Arc::new(Db::open(":memory:").unwrap());
+        let s = add_stream_with_player(&db, "s1", "pub_k", "pl_k");
+        let bridge = test_bridge(Arc::clone(&db));
+        bridge.on_connect(1, "127.0.0.1:1000");
+        assert!(bridge.authorize_publish(1, "live", &s.publish_key).is_ok());
+        let row = bridge.session_rows(1).0.unwrap();
+        db.with_conn(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER no_release BEFORE UPDATE ON publishers \
+                 BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
+        })
+        .unwrap();
+        bridge.deactivate_orphaned_publisher(row);
+        assert_eq!(active_publishers(&db, "s1").len(), 1);
+        db.with_conn(|c| c.execute_batch("DROP TRIGGER no_release"))
+            .unwrap();
+        bridge.retry_pending_deactivations();
+        assert!(active_publishers(&db, "s1").is_empty());
     }
 
     #[test]
