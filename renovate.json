@@ -63,6 +63,22 @@
     "**/__pycache__/**",
     "**/.pytest_cache/**"
   ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Pinned nightly Rust toolchain in the Sanitizers and Fuzz workflows",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/(sanitizers|fuzz)\\.yml$/"
+      ],
+      "matchStrings": [
+        "toolchain:\\s+(?<currentValue>nightly-\\d{4}-\\d{2}-\\d{2})"
+      ],
+      "datasourceTemplate": "rust-version",
+      "versioningTemplate": "rust-release-channel",
+      "depNameTemplate": "rust",
+      "depTypeTemplate": "toolchain"
+    }
+  ],
   "packageRules": [
     {
       "description": "Major updates: 7-day cooldown, never automerge",
