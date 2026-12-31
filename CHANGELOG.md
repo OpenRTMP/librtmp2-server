@@ -11,6 +11,8 @@ project stays on `0.x`; semantic-versioning guarantees only begin at `1.0.0`.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-31
+
 ### Added
 
 - `LOG_IP` shortens IP addresses in the log to `100.100.100.0` or `100.100.0.0`. `PRIVACY_MODE=true`
@@ -23,9 +25,14 @@ project stays on `0.x`; semantic-versioning guarantees only begin at `1.0.0`.
   seconds.
 - The log file is created readable for its owner and group only. An existing file keeps its
   permissions.
+- Release version `0.10.0` → `0.11.0`.
+- Dependency updates: `bitflags` 2.13.4, `syn` 3.0.14, `thiserror` 2.0.28, `uuid` 1.30.1 and
+  `wasm-bindgen` 0.2.132 (`js-sys`/`web-sys` 0.3.109).
 - CI only: the "Update Cargo.lock" workflow runs on request only and leaves version updates to
   Renovate; build jobs run without a stored GitHub token; "Tests" collects the individual test
-  workflows and has a new one with clusters of 5 and 10 servers.
+  workflows and has a new one with clusters of 5 and 10 servers. Markdown files are formatted
+  automatically, `taiki-e/install-action` is 2.91.11, and the fuzz and sanitizer workflows use the
+  Rust nightly of 2026-12-28.
 
 ### Fixed
 
@@ -1495,7 +1502,8 @@ trait (`on_connect` / `on_publish` / `on_play` / `on_frame` / `on_close`); the R
 
 - REST API enhancements for server management
 
-[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/OpenRTMP/librtmp2-server/compare/v0.9.0...v0.9.1
