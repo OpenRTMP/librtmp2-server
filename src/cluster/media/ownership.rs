@@ -147,10 +147,17 @@ impl OwnershipTracker {
     /// `expected_generation` was read, so a snapshot taken before a concurrent
     /// `set` cannot regress the tracker to older owners or restore released
     /// rows. Returns `None` when the snapshot is stale.
+    ///
+    /// `applied` is the Raft index this node had applied when it read
+    /// `owners`. Epochs are Raft indexes, so an entry with a higher epoch is
+    /// newer than the rows: the leader has committed the acquisition of a
+    /// publisher here, and this follower has yet to apply it. Such an entry
+    /// stays, or the publisher would be disconnected right after its start.
     pub fn sync_from_if_unchanged(
         &self,
         owners: &[StreamOwner],
         expected_generation: u64,
+        applied: u64,
     ) -> Option<Vec<(String, Option<(u64, u64)>)>> {
         let mut changed = Vec::new();
         let mut next = HashMap::with_capacity(owners.len());
@@ -162,6 +169,11 @@ impl OwnershipTracker {
         let mut g = self.owners.lock();
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return None;
+        }
+        for (sid, entry) in g.iter() {
+            if entry.1 > applied && next.get(sid).is_none_or(|row| row.1 < entry.1) {
+                next.insert(sid.clone(), *entry);
+            }
         }
         for (sid, new) in &next {
             match g.get(sid) {
@@ -234,7 +246,8 @@ mod tests {
         let generation = t.generation();
         t.set("s", 2, 11);
         assert!(
-            t.sync_from_if_unchanged(&snapshot, generation).is_none(),
+            t.sync_from_if_unchanged(&snapshot, generation, 10)
+                .is_none(),
             "a snapshot older than the local set must be rejected"
         );
         assert_eq!(t.get("s"), Some((2, 11)));
@@ -247,7 +260,7 @@ mod tests {
             acquired_at: 2,
         }];
         let generation = t.generation();
-        let changed = t.sync_from_if_unchanged(&fresh, generation).unwrap();
+        let changed = t.sync_from_if_unchanged(&fresh, generation, 12).unwrap();
         assert_eq!(changed, vec![("s".to_string(), Some((2, 11)))]);
         assert_eq!(t.get("s"), Some((3, 12)));
         let generation = t.generation();
@@ -261,6 +274,30 @@ mod tests {
         let generation = t.generation();
         assert!(t.hydrate_from_if_unchanged(&snapshot, generation));
         assert_eq!(t.get("s"), Some((1, 10)));
+    }
+
+    #[test]
+    fn an_acquisition_this_node_has_yet_to_apply_survives_the_sync() {
+        let t = OwnershipTracker::new();
+        let row = |node, epoch| StreamOwner {
+            stream_id: "s".to_string(),
+            owner_node_id: node,
+            epoch,
+            acquired_at: 1,
+        };
+        t.set("s", 2, 20);
+
+        // Neither the missing row nor the previous owner's is newer.
+        for rows in [vec![], vec![row(1, 10)]] {
+            let changed = t.sync_from_if_unchanged(&rows, t.generation(), 19).unwrap();
+            assert!(changed.is_empty());
+            assert_eq!(t.get("s"), Some((2, 20)));
+        }
+
+        // Once index 20 is applied, the rows decide.
+        let changed = t.sync_from_if_unchanged(&[], t.generation(), 20).unwrap();
+        assert_eq!(changed, vec![("s".to_string(), Some((2, 20)))]);
+        assert_eq!(t.get("s"), None);
     }
 
     #[test]
