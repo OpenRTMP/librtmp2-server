@@ -5714,9 +5714,6 @@ mod tests {
 
     /// Nodes 2 and 3 join through node 1, so node 2 hears nothing of node 3's
     /// addresses, neither in its own join nor from a plaintext heartbeat.
-    /// The first cluster test of a ThreadSanitizer run stalls for some ten
-    /// seconds while the sanitizer loads its symbols, longer than a join may
-    /// take; tests run by name, so this one must not come first.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn learns_the_addresses_of_members_that_joined_later() {
         let n1 = bootstrap(1, |_| {}).await;

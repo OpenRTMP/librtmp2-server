@@ -43,6 +43,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Without it the sanitizer falls back to addr2line, whose first lookup
+      # stops the test process for longer than a node may take to join.
+      - name: Install llvm-symbolizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm
+
       - name: Run the unit tests
         run: |
           cargo test --locked --lib --features cluster,test-support \
