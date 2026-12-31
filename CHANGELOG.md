@@ -13,6 +13,33 @@ begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Added
+- `LOG_IP` shortens IP addresses in the log to `100.100.100.0` or
+  `100.100.0.0`. `PRIVACY_MODE=true` turns the shorter form on.
+- `HTTP_MAX_CONNECTIONS` (default 1024) limits concurrent HTTP connections.
+
+### Changed
+- HTTP connections that send no complete request, or stop reading a response,
+  are closed after 30 seconds.
+- The log file is created readable for its owner and group only. An existing
+  file keeps its permissions.
+- CI only: the "Update Cargo.lock" workflow runs on request only and leaves
+  version updates to Renovate; build jobs run without a stored GitHub token;
+  "Tests" collects the individual test workflows and has a new one with
+  clusters of 5 and 10 servers.
+
+### Fixed
+- Cluster without TLS: a node learns the addresses of members that joined
+  after it. Before, it sent them no heartbeats and could not deliver their
+  streams, and with five or more nodes the last one could count itself as
+  cut off until the others were restarted.
+- Cluster: a publisher on a node that is not the leader is no longer
+  disconnected right after its start.
+- HTTP rate limits behind a trusted proxy use the last `X-Forwarded-For`
+  field when a request carries several.
+- HLS output of a deleted stream is no longer served after a stream with the
+  same name is created.
+
 ## [0.10.0] — 2026-12-30
 
 ### Changed

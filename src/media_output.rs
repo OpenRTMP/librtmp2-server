@@ -464,6 +464,7 @@ impl MediaOutputManager {
             &stream.id,
             &stream.name,
             &stream.app,
+            stream.created_at,
             &self.config,
         );
         self.sessions.insert(conn_id, session);
@@ -686,8 +687,7 @@ fn setup_recording_sink(
 fn setup_hls_sink(
     config: &MediaOutputConfig,
     safe_id: &str,
-    conn_id: u64,
-    generation: u64,
+    session_dir: &str,
     stream_id: &str,
     max_queue_bytes: usize,
     sinks: &mut Vec<SinkSender>,
@@ -697,7 +697,7 @@ fn setup_hls_sink(
     }
 
     let stream_dir = config.hls_path.join(safe_id);
-    let dir = stream_dir.join(hls_session_dir_name(conn_id, generation));
+    let dir = stream_dir.join(session_dir);
     let playlist = dir.join("index.m3u8");
     sinks.push(spawn_hls_sink(
         config,
@@ -760,6 +760,7 @@ impl MediaSession {
         stream_id: &str,
         stream_name: &str,
         app: &str,
+        created_at: i64,
         config: &MediaOutputConfig,
     ) -> Self {
         let safe_id = safe_component(stream_id);
@@ -770,8 +771,7 @@ impl MediaSession {
         let hls_playlist = setup_hls_sink(
             config,
             &safe_id,
-            conn_id,
-            generation,
+            &hls_session_dir_name(conn_id, generation, created_at),
             stream_id,
             max_queue_bytes,
             &mut sinks,
@@ -1036,12 +1036,20 @@ fn spawn_recording_sink(path: PathBuf, max_bytes: usize) -> SinkSender {
     })
 }
 
-fn hls_session_dir_name(conn_id: u64, generation: u64) -> String {
+fn hls_session_dir_name(conn_id: u64, generation: u64, created_at: i64) -> String {
     let sequence = HLS_SESSION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!(
-        "session-{:020}-{sequence:020}-{conn_id:020}-{generation:020}",
-        unix_millis()
+        "session-{:020}-{sequence:020}-{conn_id:020}-{generation:020}{}",
+        unix_millis(),
+        hls_session_suffix(created_at)
     )
+}
+
+/// Ties a session directory to the stream it was recorded for: a stream that
+/// is deleted and created again under the same id has another `created_at`,
+/// and its viewers must not get the old stream's files.
+fn hls_session_suffix(created_at: i64) -> String {
+    format!("-stream{created_at}")
 }
 
 fn clean_older_hls_sessions(stream_dir: &Path, current_dir: &Path) -> io::Result<()> {
@@ -1890,7 +1898,7 @@ fn authorize_hls_request(
     Ok(())
 }
 
-fn latest_hls_session(stream_root: &Path) -> io::Result<String> {
+fn latest_hls_session(stream_root: &Path, suffix: &str) -> io::Result<String> {
     let mut latest: Option<String> = None;
     for entry in fs::read_dir(stream_root)? {
         let entry = entry?;
@@ -1898,7 +1906,8 @@ fn latest_hls_session(stream_root: &Path) -> io::Result<String> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("session-") || safe_component(&name) != name {
+        if !name.starts_with("session-") || !name.ends_with(suffix) || safe_component(&name) != name
+        {
             continue;
         }
         if latest
@@ -1911,22 +1920,32 @@ fn latest_hls_session(stream_root: &Path) -> io::Result<String> {
     latest.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no active HLS session"))
 }
 
-fn resolve_active_hls_session(root: &Path, stream_id: &str) -> Result<String, StatusCode> {
+fn resolve_active_hls_session(
+    root: &Path,
+    stream_id: &str,
+    suffix: &str,
+) -> Result<String, StatusCode> {
     let hls_root = fs::canonicalize(root).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let stream_root = root.join(stream_id);
     let stream_root = fs::canonicalize(&stream_root).map_err(|_| StatusCode::NOT_FOUND)?;
     if !stream_root.starts_with(&hls_root) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    latest_hls_session(&stream_root).map_err(|_| StatusCode::NOT_FOUND)
+    latest_hls_session(&stream_root, suffix).map_err(|_| StatusCode::NOT_FOUND)
 }
 
-async fn active_hls_redirect(state: &HlsState, stream_id: &str, key: Option<&str>) -> Response {
+async fn active_hls_redirect(
+    state: &HlsState,
+    stream_id: &str,
+    suffix: String,
+    key: Option<&str>,
+) -> Response {
     let root = state.root.clone();
     let path_stream_id = stream_id.to_owned();
-    let result =
-        tokio::task::spawn_blocking(move || resolve_active_hls_session(&root, &path_stream_id))
-            .await;
+    let result = tokio::task::spawn_blocking(move || {
+        resolve_active_hls_session(&root, &path_stream_id, &suffix)
+    })
+    .await;
     let session = match result {
         Ok(Ok(session)) => session,
         Ok(Err(status)) => return status.into_response(),
@@ -2019,21 +2038,28 @@ async fn handle_hls(
     if safe_component(&stream_id) != stream_id {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let client = crate::rate_limit::resolve_client_ip(
-        addr.ip(),
-        headers.get("X-Forwarded-For"),
-        state.trusted_proxies.as_slice(),
-    );
+    let client =
+        crate::rate_limit::resolve_client_ip(addr.ip(), &headers, state.trusted_proxies.as_slice());
     if let Err(status) = authorize_hls_request(&state, &stream_id, query.key.as_deref(), client) {
         return status.into_response();
     }
+    let suffix = match state.db.stream_get(&stream_id) {
+        DbLookup::Ok(stream) => hls_session_suffix(stream.created_at),
+        DbLookup::Missing => return StatusCode::NOT_FOUND.into_response(),
+        DbLookup::Failed => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
     if raw_path == "index.m3u8" {
-        return active_hls_redirect(&state, &stream_id, query.key.as_deref()).await;
+        return active_hls_redirect(&state, &stream_id, suffix, query.key.as_deref()).await;
     }
 
     let Some(relative) = safe_hls_path(&raw_path) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    // Only files inside a session directory of this very stream.
+    let session = raw_path.split('/').next().unwrap_or_default();
+    if !session.ends_with(&suffix) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let extension = Path::new(&raw_path)
         .extension()
         .and_then(std::ffi::OsStr::to_str)
@@ -2818,8 +2844,8 @@ mod tests {
 
     #[test]
     fn hls_session_dir_names_sort_by_creation() {
-        let first = hls_session_dir_name(1, 2);
-        let second = hls_session_dir_name(1, 2);
+        let first = hls_session_dir_name(1, 2, 7);
+        let second = hls_session_dir_name(1, 2, 7);
         assert!(first.starts_with("session-"));
         assert!(first < second);
         assert_eq!(safe_component(&first), first);
@@ -3352,7 +3378,7 @@ mod tests {
             recording_path: tmp.path().join("rec"),
             ..Default::default()
         };
-        let session = MediaSession::start(5, 1, "s1", "cam", "live", &config);
+        let session = MediaSession::start(5, 1, "s1", "cam", "live", 0, &config);
         assert!(session.publish_exec.is_some());
         assert_eq!(session.sinks.len(), 1);
         let started = Instant::now();
@@ -3373,7 +3399,7 @@ mod tests {
             exec_publish_done: dump_env_command(&done_env),
             ..Default::default()
         };
-        let session = MediaSession::start(6, 1, "s3", "cam3", "live", &config);
+        let session = MediaSession::start(6, 1, "s3", "cam3", "live", 0, &config);
         assert!(wait_until(Duration::from_secs(5), || publish_env.exists()));
         // `abort` is the teardown taken when the retirement queue is full or
         // the reaper is gone, so it must close the publish/publish_done pair.
@@ -3439,7 +3465,8 @@ mod tests {
             ..Default::default()
         };
         let mut sinks = Vec::new();
-        let playlist = setup_hls_sink(&config, "s1", 1, 1, "s1", 1024 * 1024, &mut sinks).unwrap();
+        let playlist =
+            setup_hls_sink(&config, "s1", "session-1", "s1", 1024 * 1024, &mut sinks).unwrap();
         assert_eq!(sinks.len(), 1);
         assert!(wait_until(Duration::from_secs(5), || playlist.exists()));
         for sink in sinks {
@@ -3452,7 +3479,7 @@ mod tests {
 
         let disabled = MediaOutputConfig::default();
         let mut none = Vec::new();
-        assert!(setup_hls_sink(&disabled, "s1", 1, 1, "s1", 1, &mut none).is_none());
+        assert!(setup_hls_sink(&disabled, "s1", "session-1", "s1", 1, &mut none).is_none());
         assert!(setup_recording_sink(&disabled, "s1", 1, &mut none).is_none());
         assert!(none.is_empty());
     }
@@ -3576,8 +3603,8 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    const SESSION_OLD: &str = "session-00000000000000000001-a";
-    const SESSION_NEW: &str = "session-00000000000000000002-b";
+    const SESSION_OLD: &str = "session-00000000000000000001-a-stream0";
+    const SESSION_NEW: &str = "session-00000000000000000002-b-stream0";
     const PLAYLIST: &str = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment_000001.m4s\n";
 
     struct HlsFixture {
@@ -3719,6 +3746,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hls_hides_the_files_of_a_deleted_stream_with_the_same_id() {
+        let fx = hls_fixture();
+        // Newer than the sessions of stream "s1", which was created at 0.
+        let other = "session-00000000000000000003-c-stream10";
+        let dir = fx.root.join("s1").join(other);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.m3u8"), PLAYLIST).unwrap();
+        fs::write(dir.join("segment_000001.m4s"), b"OLD").unwrap();
+        // A stream that no longer exists at all.
+        let gone = fx.root.join("gone").join(SESSION_NEW);
+        fs::create_dir_all(&gone).unwrap();
+        fs::write(gone.join("index.m3u8"), PLAYLIST).unwrap();
+
+        for (require_key, query) in [
+            (true, format!("?key={}", fx.key_s1)),
+            (false, String::new()),
+        ] {
+            let app = hls_app(&fx, require_key);
+            let (_, headers, _) = hls_get(&app, &format!("/hls/s1/index.m3u8{query}")).await;
+            let location = headers[header::LOCATION].to_str().unwrap();
+            assert!(location.contains(SESSION_NEW), "{location}");
+            for file in ["index.m3u8", "segment_000001.m4s"] {
+                let uri = format!("/hls/s1/{other}/{file}{query}");
+                assert_eq!(hls_get(&app, &uri).await.0, StatusCode::NOT_FOUND);
+            }
+        }
+        let app = hls_app(&fx, false);
+        for uri in [
+            "/hls/gone/index.m3u8".to_string(),
+            format!("/hls/gone/{SESSION_NEW}/index.m3u8"),
+        ] {
+            assert_eq!(hls_get(&app, &uri).await.0, StatusCode::NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
     async fn hls_without_key_requirement_serves_unmodified_playlists() {
         let fx = hls_fixture();
         let app = hls_app(&fx, false);
@@ -3785,6 +3848,7 @@ mod tests {
         fs::create_dir_all(outside.join(SESSION_NEW)).unwrap();
         fs::write(outside.join("leak.m3u8"), "#EXTM3U\nsecret\n").unwrap();
         symlink(&outside, fx.root.join("s4")).unwrap();
+        add_stream(&fx.db, "s4", "cam4", 'd', true);
         symlink(&outside, fx.root.join("s1").join("escape")).unwrap();
 
         let app = hls_app(&fx, false);

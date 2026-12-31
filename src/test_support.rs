@@ -98,15 +98,11 @@ impl TestServer {
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let http_task = rt.spawn(async move {
-            axum::serve(
-                http_listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .with_graceful_shutdown(async {
+            let limits = crate::http_serve::HttpConnectionLimits::new(256);
+            crate::http_serve::serve(http_listener, app, limits, async {
                 let _ = shutdown_rx.await;
             })
-            .await
-            .expect("HTTP test server failed");
+            .await;
         });
 
         let rtmp_bind = format!("127.0.0.1:{rtmp_port}");

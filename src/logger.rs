@@ -1,8 +1,10 @@
 //! Simple level-filtered logging to stderr or a file.
 
 use parking_lot::Mutex;
+use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -13,6 +15,103 @@ pub enum Level {
     Warn = 1,
     Info = 2,
     Debug = 3,
+}
+
+/// How much of an IP address log lines show (`LOG_IP`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IpDisplay {
+    /// `203.0.113.7`
+    Full = 0,
+    /// `203.0.113.0`, IPv6 cut to its /48
+    Net24 = 1,
+    /// `203.0.0.0`, IPv6 cut to its /32
+    Net16 = 2,
+}
+
+impl IpDisplay {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "full" => Some(IpDisplay::Full),
+            "24" | "/24" => Some(IpDisplay::Net24),
+            "16" | "/16" => Some(IpDisplay::Net16),
+            _ => None,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => IpDisplay::Full,
+            1 => IpDisplay::Net24,
+            _ => IpDisplay::Net16,
+        }
+    }
+
+    /// Loopback and wildcard addresses identify nobody and stay readable.
+    fn shorten(self, ip: IpAddr) -> IpAddr {
+        let ip = ip.to_canonical();
+        let (v4_bits, v6_bits) = match self {
+            IpDisplay::Full => return ip,
+            IpDisplay::Net24 => (24, 48),
+            IpDisplay::Net16 => (16, 32),
+        };
+        if ip.is_loopback() || ip.is_unspecified() {
+            return ip;
+        }
+        match ip {
+            IpAddr::V4(v4) => {
+                Ipv4Addr::from_bits(v4.to_bits() & (u32::MAX << (32 - v4_bits))).into()
+            }
+            IpAddr::V6(v6) => {
+                Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << (128 - v6_bits))).into()
+            }
+        }
+    }
+}
+
+static IP_DISPLAY: AtomicU8 = AtomicU8::new(IpDisplay::Full as u8);
+
+pub fn set_ip_display(display: IpDisplay) {
+    IP_DISPLAY.store(display as u8, Ordering::Relaxed);
+}
+
+/// Shorten every IP address in a log line. Working on the finished line also
+/// covers the lines that librtmp2 formats itself.
+fn shorten_ips(msg: &str, display: IpDisplay) -> Cow<'_, str> {
+    if display == IpDisplay::Full {
+        return Cow::Borrowed(msg);
+    }
+    let is_ip_char = |c: char| c.is_ascii_hexdigit() || c == '.' || c == ':';
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while let Some(start) = rest.find(is_ip_char) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c| !is_ip_char(c)).unwrap_or(rest.len());
+        let (token, tail) = rest.split_at(end);
+        out.push_str(&shorten_token(token, display).unwrap_or_else(|| token.to_string()));
+        rest = tail;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// `token` with its address shortened, or `None` if it holds no address.
+fn shorten_token(token: &str, display: IpDisplay) -> Option<String> {
+    if let Ok(ip) = token.parse::<IpAddr>() {
+        return Some(display.shorten(ip).to_string());
+    }
+    if let Ok(addr) = token.parse::<SocketAddrV4>() {
+        let ip = display.shorten((*addr.ip()).into());
+        return Some(format!("{ip}:{}", addr.port()));
+    }
+    // Punctuation that belongs to the sentence: "from 203.0.113.7: closed".
+    let last = token
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '.' | ':'))?;
+    let inner = shorten_token(&token[..token.len() - 1], display)?;
+    Some(format!("{inner}{last}"))
 }
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
@@ -45,6 +144,9 @@ fn open_log_file(file_path: &str) -> std::io::Result<std::fs::File> {
     OpenOptions::new()
         .create(true)
         .append(true)
+        // The log holds client addresses: not for every local user. The group
+        // may read it, for log collectors.
+        .mode(0o640)
         .custom_flags(libc::O_NOFOLLOW)
         .open(file_path)
 }
@@ -165,7 +267,8 @@ fn sanitize_for_log(msg: &str) -> String {
 
 fn write_line(level: Level, prefix: &str, msg: &str) {
     let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S");
-    let safe_msg = sanitize_for_log(msg);
+    let display = IpDisplay::from_u8(IP_DISPLAY.load(Ordering::Relaxed));
+    let safe_msg = sanitize_for_log(&shorten_ips(msg, display));
     let line = format!("[{now}] {prefix} {safe_msg}\n");
     let mut guard = FILE.lock();
     if let Some(lf) = guard.as_mut() {
@@ -318,5 +421,66 @@ mod tests {
             FILE.lock().is_none(),
             "symlinked LOG_FILE must not be opened for append"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_log_file_is_not_world_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.log");
+        let file = open_log_file(path.to_str().unwrap()).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o007, 0);
+    }
+
+    #[test]
+    fn ip_addresses_are_shortened_in_every_notation() {
+        for (line, net24, net16) in [
+            (
+                "RTMP conn 1 [100.100.100.6:5000]: closed",
+                "RTMP conn 1 [100.100.100.0:5000]: closed",
+                "RTMP conn 1 [100.100.0.0:5000]: closed",
+            ),
+            (
+                "from 100.100.100.6: refused, was 100.100.100.7.",
+                "from 100.100.100.0: refused, was 100.100.100.0.",
+                "from 100.100.0.0: refused, was 100.100.0.0.",
+            ),
+            (
+                "peer=[2001:db8:1:2::9]:443",
+                "peer=[2001:db8:1::]:443",
+                "peer=[2001:db8::]:443",
+            ),
+            (
+                "from ::ffff:100.100.100.6",
+                "from 100.100.100.0",
+                "from 100.100.0.0",
+            ),
+        ] {
+            assert_eq!(shorten_ips(line, IpDisplay::Full), line);
+            assert_eq!(shorten_ips(line, IpDisplay::Net24), net24);
+            assert_eq!(shorten_ips(line, IpDisplay::Net16), net16);
+        }
+    }
+
+    #[test]
+    fn text_without_client_addresses_stays_unchanged() {
+        for line in [
+            "librtmp2-server v0.10.0 — HTTP: 0.0.0.0:8080",
+            "from 127.0.0.1:4000 after 1500 ms",
+            "conn.rs:12: café feed: abc.def at 12:34:56",
+            "HTTP: GET /health from ::1 → 200",
+        ] {
+            assert_eq!(shorten_ips(line, IpDisplay::Net16), line);
+        }
+    }
+
+    #[test]
+    fn ip_display_parses_its_documented_values() {
+        assert_eq!(IpDisplay::parse("full"), Some(IpDisplay::Full));
+        assert_eq!(IpDisplay::parse(" 24 "), Some(IpDisplay::Net24));
+        assert_eq!(IpDisplay::parse("/16"), Some(IpDisplay::Net16));
+        assert_eq!(IpDisplay::parse("8"), None);
     }
 }

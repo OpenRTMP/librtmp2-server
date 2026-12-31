@@ -54,6 +54,7 @@ fn run() -> Result<(), String> {
         config.log_level = 3;
     }
 
+    logger::set_ip_display(config.ip_display());
     logger::init(config.log_level, &config.log_file);
     logger::bridge_librtmp2();
 

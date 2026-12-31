@@ -2232,11 +2232,9 @@ impl ServerApp {
             }
         );
 
-        let http_result = axum::serve(
-            http_listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
+        let http_limits =
+            crate::http_serve::HttpConnectionLimits::new(self.config.http_max_connections);
+        crate::http_serve::serve(http_listener, app, http_limits, async move {
             tokio::select! {
                 () = shutdown => {},
                 _ = rtmp_dead_rx.recv() => {
@@ -2246,8 +2244,7 @@ impl ServerApp {
                 }
             }
         })
-        .await
-        .map_err(|e| format!("HTTP server error: {e}"));
+        .await;
 
         crate::log_info!("Shutting down...");
         // Stop and join every RTMP shard thread before tearing down Raft:
@@ -2272,7 +2269,6 @@ impl ServerApp {
         if let Some(mgr) = coordinator.cluster_manager() {
             mgr.shutdown_blocking();
         }
-        http_result?;
         Ok(())
     }
 

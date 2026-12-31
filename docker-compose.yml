@@ -35,6 +35,9 @@ services:
       # - LRTMP2_HTTP_RATE_LIMIT_API=120
       # - LRTMP2_HTTP_RATE_LIMIT_DEFAULT=60
       # - LRTMP2_HTTP_MAX_BODY_BYTES=65536
+      # - LRTMP2_HTTP_MAX_CONNECTIONS=1024
+      # Shorten client addresses in the log to 100.100.100.0:
+      # - LRTMP2_PRIVACY_MODE=true
     volumes:
       - server-data:/data
       # - ./certs:/certs:ro
