@@ -11,116 +11,103 @@ comparable with the hand-run tables below (different machine, no repetitions). R
 attached to the matching GitHub Release. See [docs/ci-benchmarks.md](docs/ci-benchmarks.md)._
 
 <!-- ci-bench:start -->
-
-- **Measured:** 2026-12-30 19:14:35 UTC · `74f7903` · crate version 0.10.0 ·
-  [workflow run](https://github.com/OpenRTMP/librtmp2-server/actions/runs/52818061060)
+- **Measured:** 2026-12-31 13:45:25 UTC · `0c6948b` · crate version 0.10.0 · [workflow run](https://github.com/OpenRTMP/librtmp2-server/actions/runs/52972648224)
 - **Built on:** librtmp2 0.17.7
 - **CPU:** AMD EPYC 9V45 96-Core Processor · 4 vCPUs
 - **RAM:** 15.6 GiB
-- **System:** Linux 7.0.0-1024-azure x86_64 · rustc 1.101.0 · GitHub-hosted ubuntu26 (image
-  20261214.36.1)
-- **Noise:** shared CI VM — CPU model, neighbouring load and the runner image change between runs,
-  so treat absolute numbers as indicative.
-- **Comparable vs release v0.9.2:** ❌ different hardware (AMD EPYC 7763 64-Core Processor, 4 vCPUs
-  vs AMD EPYC 9V45 96-Core Processor, 4 vCPUs): only large changes (> 25 %) mean anything
-- **Comparable vs previous run (2026-12-30):** ❌ different hardware (AMD EPYC 9V74 80-Core
-  Processor, 4 vCPUs vs AMD EPYC 9V45 96-Core Processor, 4 vCPUs): only large changes (> 25 %) mean
-  anything
+- **System:** Linux 7.0.0-1024-azure x86_64 · rustc 1.101.0 · GitHub-hosted ubuntu26 (image 20261214.36.1)
+- **Noise:** shared CI VM — CPU model, neighbouring load and the runner image change between runs, so treat absolute numbers as indicative.
+- **Comparable vs release v0.10.0:** ❌ different hardware (Intel(R) Xeon(R) 6973P-C, 4 vCPUs vs AMD EPYC 9V45 96-Core Processor, 4 vCPUs): only large changes (> 25 %) mean anything
+- **Comparable vs previous run (2026-12-30):** ✅ same CPU model, vCPU count, rustc and runner image; shared-VM noise of a few percent remains
 
-### `http_api`
+#### `http_api`
 
-| Benchmark                | Time      | Throughput | vs release v0.9.2 | vs previous run (2026-12-30) |
-| ------------------------ | --------- | ---------- | ----------------- | ---------------------------- |
-| `http_api/create_stream` | 108.59 µs | —          | 🟢 −57.2 %        | 🟢 −42.4 %                   |
-| `http_api/health`        | 50.31 µs  | —          | 🟢 −55.9 %        | ⚪ −26.6 %                   |
-| `http_api/list_streams`  | 3.6 ms    | —          | 🟢 −37.1 %        | ⚪ −25.1 %                   |
+| Benchmark | Time | Throughput | vs release v0.10.0 | vs previous run (2026-12-30) |
+|---|---|---|---|---|
+| `http_api/create_stream` | 116.33 µs | — | ⚪ −25.8 % | ⚪ +7.1 % |
+| `http_api/health` | 51.36 µs | — | 🟢 −37.3 % | ⚪ +2.1 % |
+| `http_api/list_streams` | 3.7 ms | — | ⚪ −7.0 % | ⚪ +4.4 % |
 
-🟢 faster · 🔴 slower · ⚪ within the noise band (5–25 % depending on how comparable the two
-environments are, plus both runs' Criterion confidence intervals). Lower time is better.
+🟢 faster · 🔴 slower · ⚪ within the noise band (5–25 % depending on how comparable the two environments are, plus both runs' Criterion confidence intervals). Lower time is better.
 
 #### Cross-server sweep
 
-Same RTMP client and ffmpeg source for every server, one server at a time: load viewers 500 1000
-2000, publisher ffmpeg 1280x720@30 H.264 2.5 Mbps + AAC 128 kbps. One sweep per run, no repetitions
-— the shared runner makes single values noisy, so compare servers **within** this run rather than
-across runs.
+Same RTMP client and ffmpeg source for every server, one server at a time: load viewers 500 1000 2000, publisher ffmpeg 1280x720@30 H.264 2.5 Mbps + AAC 128 kbps. One sweep per run, no repetitions — the shared runner makes single values noisy, so compare servers **within** this run rather than across runs.
 
-Servers: librtmp2-server 0.10.0 (librtmp2 0.17.7) · MediaMTX v1.21.4 · LiveForge main @ a93fa22 ·
-SRS v6.0-r3 · nginx-rtmp nginx 1.31.8 (nginx-rtmp-module @ 6c7719d)
+Servers: librtmp2-server 0.10.0 (librtmp2 0.17.7) · MediaMTX v1.21.4 · LiveForge main @ a93fa22 · SRS v6.0-r3 · nginx-rtmp nginx 1.31.8 (nginx-rtmp-module @ 6c7719d)
 
 ##### librtmp2-server vs the baselines
 
-| Metric                                  | Now    | vs release v0.9.2 | vs previous run (2026-12-30) |
-| --------------------------------------- | ------ | ----------------- | ---------------------------- |
-| publish handshakes/s                    | 11,089 | 🟢 +71.4 %        | 🟢 +32.2 %                   |
-| publish handshake avg (ms)              | 2.17   | 🟢 −40.4 %        | ⚪ −24.7 %                   |
-| publish handshake p95 (ms)              | 4.10   | 🟢 −53.5 %        | 🟢 −43.4 %                   |
-| play handshakes/s                       | 9,652  | 🟢 +60.0 %        | ⚪ +11.8 %                   |
-| play handshake avg (ms)                 | 2.18   | 🟢 −45.5 %        | ⚪ −10.7 %                   |
-| play handshake p95 (ms)                 | 4.96   | 🟢 −49.4 %        | ⚪ +0.0 %                    |
-| join, 1 viewer: avg (ms)                | 0.40   | 🟢 −25.9 %        | ⚪ −18.4 %                   |
-| join, 1 viewer: p95 (ms)                | 0.40   | 🟢 −25.9 %        | ⚪ −18.4 %                   |
-| join, 25 viewers: avg (ms)              | 1.28   | 🟢 −45.3 %        | 🟢 −27.7 %                   |
-| join, 25 viewers: p95 (ms)              | 2.17   | 🟢 −36.4 %        | 🟢 −26.7 %                   |
-| join, 100 viewers: avg (ms)             | 2.03   | 🟢 −75.5 %        | 🟢 −49.1 %                   |
-| join, 100 viewers: p95 (ms)             | 3.99   | 🟢 −72.7 %        | 🟢 −50.1 %                   |
-| load, 500 viewers: join avg (ms)        | 25.10  | 🟢 −45.0 %        | 🔴 +33.9 %                   |
-| load, 500 viewers: join p95 (ms)        | 53.55  | 🟢 −40.7 %        | ⚪ +18.1 %                   |
-| load, 500 viewers: frames/viewer        | 73.67  | ⚪ +0.0 %         | ⚪ +0.0 %                    |
-| load, 500 viewers: CPU (% of one core)  | 29.10  | ⚪ −18.0 %        | ⚪ −7.3 %                    |
-| load, 500 viewers: peak RSS (MiB)       | 24.40  | ⚪ +1.2 %         | ⚪ +1.7 %                    |
-| load, 1000 viewers: join avg (ms)       | 55.84  | ⚪ +13.8 %        | 🔴 +106.7 %                  |
-| load, 1000 viewers: join p95 (ms)       | 126.9  | ⚪ +8.7 %         | 🔴 +101.9 %                  |
-| load, 1000 viewers: frames/viewer       | 73.64  | ⚪ +0.0 %         | ⚪ −0.0 %                    |
-| load, 1000 viewers: CPU (% of one core) | 57.60  | ⚪ −19.1 %        | ⚪ −6.0 %                    |
-| load, 1000 viewers: peak RSS (MiB)      | 35.00  | ⚪ +2.3 %         | ⚪ +3.9 %                    |
-| load, 2000 viewers: join avg (ms)       | 86.78  | ⚪ −4.9 %         | ⚪ +16.7 %                   |
-| load, 2000 viewers: join p95 (ms)       | 207.7  | ⚪ −15.7 %        | ⚪ −1.5 %                    |
-| load, 2000 viewers: frames/viewer       | 73.62  | ⚪ −0.1 %         | ⚪ −0.0 %                    |
-| load, 2000 viewers: CPU (% of one core) | 109.1  | ⚪ −14.7 %        | ⚪ −5.0 %                    |
-| load, 2000 viewers: peak RSS (MiB)      | 53.20  | ⚪ −0.6 %         | ⚪ −2.4 %                    |
+| Metric | Now | vs release v0.10.0 | vs previous run (2026-12-30) |
+|---|---|---|---|
+| publish handshakes/s | 10,774 | 🔴 −29.4 % | ⚪ −2.8 % |
+| publish handshake avg (ms) | 2.18 | 🔴 +54.6 % | ⚪ +0.5 % |
+| publish handshake p95 (ms) | 5.22 | 🔴 +102.3 % | 🔴 +27.3 % |
+| play handshakes/s | 10,790 | ⚪ +3.0 % | 🟢 +11.8 % |
+| play handshake avg (ms) | 2.25 | ⚪ +10.3 % | ⚪ +3.2 % |
+| play handshake p95 (ms) | 4.16 | ⚪ +0.2 % | 🟢 −16.1 % |
+| join, 1 viewer: avg (ms) | 0.50 | 🟢 −41.9 % | 🔴 +25.0 % |
+| join, 1 viewer: p95 (ms) | 0.50 | 🟢 −41.9 % | 🔴 +25.0 % |
+| join, 25 viewers: avg (ms) | 1.75 | ⚪ +15.1 % | 🔴 +36.7 % |
+| join, 25 viewers: p95 (ms) | 2.43 | ⚪ +19.7 % | 🔴 +12.0 % |
+| join, 100 viewers: avg (ms) | 3.13 | ⚪ −19.5 % | 🔴 +54.2 % |
+| join, 100 viewers: p95 (ms) | 5.16 | 🟢 −44.2 % | 🔴 +29.3 % |
+| load, 500 viewers: join avg (ms) | 23.26 | ⚪ +13.9 % | ⚪ −7.3 % |
+| load, 500 viewers: join p95 (ms) | 44.76 | ⚪ +17.4 % | 🟢 −16.4 % |
+| load, 500 viewers: frames/viewer | 73.66 | ⚪ +0.0 % | ⚪ −0.0 % |
+| load, 500 viewers: CPU (% of one core) | 30.60 | 🔴 +41.0 % | ⚪ +5.2 % |
+| load, 500 viewers: peak RSS (MiB) | 24.30 | ⚪ +0.8 % | ⚪ −0.4 % |
+| load, 1000 viewers: join avg (ms) | 41.90 | 🔴 +71.7 % | 🟢 −25.0 % |
+| load, 1000 viewers: join p95 (ms) | 86.36 | 🔴 +47.7 % | 🟢 −31.9 % |
+| load, 1000 viewers: frames/viewer | 73.65 | ⚪ −0.0 % | ⚪ +0.0 % |
+| load, 1000 viewers: CPU (% of one core) | 60.20 | 🔴 +27.8 % | ⚪ +4.5 % |
+| load, 1000 viewers: peak RSS (MiB) | 34.40 | ⚪ +1.2 % | ⚪ −1.7 % |
+| load, 2000 viewers: join avg (ms) | 59.81 | 🔴 +70.2 % | 🟢 −31.1 % |
+| load, 2000 viewers: join p95 (ms) | 170.1 | 🔴 +65.3 % | 🟢 −18.1 % |
+| load, 2000 viewers: frames/viewer | 73.65 | ⚪ +0.0 % | ⚪ +0.0 % |
+| load, 2000 viewers: CPU (% of one core) | 115.2 | ⚪ +17.3 % | ⚪ +5.6 % |
+| load, 2000 viewers: peak RSS (MiB) | 54.70 | ⚪ +1.7 % | ⚪ +2.8 % |
 
 ##### Handshake latency
 
-| Server              | publish /s | avg ms | p95   | p99   | play /s | avg ms | p95   | p99   |
-| ------------------- | ---------- | ------ | ----- | ----- | ------- | ------ | ----- | ----- |
-| **librtmp2-server** | 11,089     | 2.17   | 4.10  | 5.10  | 9,652   | 2.18   | 4.96  | 7.58  |
-| MediaMTX            | 8,617      | 2.72   | 4.27  | 5.17  | 7,384   | 3.01   | 6.72  | 8.62  |
-| LiveForge           | 10,318     | 2.37   | 4.23  | 4.78  | 7,348   | 3.29   | 8.47  | 9.36  |
-| SRS                 | 607.9      | 46.63  | 51.26 | 52.01 | 641.9   | 44.69  | 48.32 | 48.70 |
-| nginx-rtmp          | 701.5      | 42.03  | 43.08 | 43.81 | 355.6   | 83.46  | 85.86 | 86.20 |
+| Server | publish /s | avg ms | p95 | p99 | play /s | avg ms | p95 | p99 |
+|---|---|---|---|---|---|---|---|---|
+| **librtmp2-server** | 10,774 | 2.18 | 5.22 | 5.80 | 10,790 | 2.25 | 4.16 | 5.18 |
+| MediaMTX | 7,756 | 3.30 | 6.09 | 7.97 | 7,149 | 3.38 | 5.60 | 7.69 |
+| LiveForge | 10,081 | 2.55 | 4.14 | 5.11 | 7,184 | 3.48 | 7.40 | 10.94 |
+| SRS | 583.8 | 49.05 | 53.59 | 54.52 | 639.5 | 44.67 | 47.74 | 49.63 |
+| nginx-rtmp | 697.1 | 42.09 | 43.35 | 43.58 | 357.5 | 83.05 | 84.28 | 84.59 |
 
 ##### Join latency (avg / p95 ms)
 
-| Server              | 1 viewer      | 25 viewers    | 100 viewers   |
-| ------------------- | ------------- | ------------- | ------------- |
-| **librtmp2-server** | 0.40 / 0.40   | 1.28 / 2.17   | 2.03 / 3.99   |
-| MediaMTX            | 0.71 / 0.71   | 1.84 / 3.06   | 4.97 / 9.57   |
-| LiveForge           | 0.61 / 0.61   | 3.63 / 6.20   | 13.24 / 26.06 |
-| SRS                 | 41.74 / 41.74 | 44.33 / 45.85 | 57.28 / 64.15 |
-| nginx-rtmp          | 82.55 / 82.55 | 82.61 / 83.03 | 84.30 / 85.71 |
+| Server | 1 viewer | 25 viewers | 100 viewers |
+|---|---|---|---|
+| **librtmp2-server** | 0.50 / 0.50 | 1.75 / 2.43 | 3.13 / 5.16 |
+| MediaMTX | 0.77 / 0.77 | 2.38 / 3.43 | 11.71 / 16.24 |
+| LiveForge | 0.59 / 0.59 | 4.05 / 6.65 | 14.42 / 26.65 |
+| SRS | 41.88 / 41.88 | 43.13 / 45.09 | 55.50 / 61.67 |
+| nginx-rtmp | 82.02 / 82.02 | 84.05 / 84.81 | 84.91 / 86.32 |
 
 ##### Many viewers on one stream
 
-| Viewers | Server              | join avg / p95 ms | CPU % (one core) | peak RSS MiB | frames/viewer |
-| ------- | ------------------- | ----------------- | ---------------- | ------------ | ------------- |
-| 500     | **librtmp2-server** | 25.10 / 53.55     | 29.10            | 24.40        | 73.67         |
-| 500     | MediaMTX            | 31.22 / 56.43     | 71.70            | 98.60        | 73.59         |
-| 500     | LiveForge           | 56.87 / 110.8     | 49.90            | 91.80        | 73.62         |
-| 500     | SRS                 | 139.0 / 169.2     | 5.30             | 95.00        | 73.08         |
-| 500     | nginx-rtmp          | 97.08 / 104.0     | 43.90            | 21.50        | 73.56         |
-| 1000    | **librtmp2-server** | 55.84 / 126.9     | 57.60            | 35.00        | 73.64         |
-| 1000    | MediaMTX            | 38.02 / 84.39     | 142.7            | 142.4        | 73.57         |
-| 1000    | LiveForge           | 176.0 / 323.5     | 95.80            | 149.8        | 73.58         |
-| 1000    | SRS                 | 288.9 / 346.8     | 10.00            | 136.5        | 73.11         |
-| 1000    | nginx-rtmp          | 374.1 / 1,211     | 83.80            | 27.50        | 73.58         |
-| 2000    | **librtmp2-server** | 86.78 / 207.7     | 109.1            | 53.20        | 73.62         |
-| 2000    | MediaMTX            | 135.3 / 327.0     | 199.9            | 311.6        | 70.67         |
-| 2000    | LiveForge           | 458.8 / 1,288     | 170.1            | 271.8        | 73.69         |
-| 2000    | SRS                 | 615.8 / 1,252     | 20.50            | 215.8        | 73.30         |
+| Viewers | Server | join avg / p95 ms | CPU % (one core) | peak RSS MiB | frames/viewer |
+|---|---|---|---|---|---|
+| 500 | **librtmp2-server** | 23.26 / 44.76 | 30.60 | 24.30 | 73.66 |
+| 500 | MediaMTX | 34.13 / 56.07 | 75.80 | 99.70 | 73.58 |
+| 500 | LiveForge | 69.59 / 120.5 | 49.80 | 88.00 | 73.62 |
+| 500 | SRS | 143.7 / 176.8 | 5.00 | 95.20 | 73.07 |
+| 500 | nginx-rtmp | 91.30 / 100.5 | 44.60 | 21.50 | 73.56 |
+| 1000 | **librtmp2-server** | 41.90 / 86.36 | 60.20 | 34.40 | 73.65 |
+| 1000 | MediaMTX | 41.17 / 75.65 | 150.5 | 147.0 | 73.57 |
+| 1000 | LiveForge | 81.69 / 189.2 | 93.90 | 145.3 | 73.60 |
+| 1000 | SRS | 378.2 / 1,172 | 9.90 | 137.5 | 73.11 |
+| 1000 | nginx-rtmp | 155.8 / 157.9 | 88.50 | 27.50 | 73.77 |
+| 2000 | **librtmp2-server** | 59.81 / 170.1 | 115.2 | 54.70 | 73.65 |
+| 2000 | MediaMTX | 182.1 / 345.8 | 206.6 | 321.8 | 68.58 |
+| 2000 | LiveForge | 486.6 / 1,229 | 176.5 | 282.5 | 73.53 |
+| 2000 | SRS | 573.0 / 1,206 | 20.50 | 222.6 | 73.27 |
 
-A competitor delivering fewer frames per viewer than the others was overloaded at that step (the
-delivered rate, not just latency, is the result).
+A competitor delivering fewer frames per viewer than the others was overloaded at that step (the delivered rate, not just latency, is the result).
 <!-- ci-bench:end -->
 
 ## Latest (2026-10-09)
