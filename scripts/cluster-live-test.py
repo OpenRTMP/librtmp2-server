@@ -29,6 +29,7 @@ Needs the binary with the `cluster` feature, and ffmpeg with libx264.
 import contextlib
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -47,6 +48,7 @@ GOP_SECONDS = 1
 # What a viewer on another node may miss when its stream moves to a new node.
 TAKEOVER_GAP_SECONDS = 2
 VIEWERS_PER_KEY = 5
+USED_PORTS = set()
 
 
 def log(text):
@@ -76,10 +78,15 @@ def wait_for(what, check, timeout=30.0):
 
 
 def free_ports(count):
-    sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(count)]
-    ports = [s.getsockname()[1] for s in sockets]
-    for s in sockets:
-        s.close()
+    """Ports below those the system gives to outgoing connections, which could
+    otherwise take one before its node starts."""
+    ports = []
+    while len(ports) < count:
+        port = random.randrange(10000, 30000)
+        with contextlib.suppress(OSError), socket.create_server(("127.0.0.1", port)):
+            if port not in USED_PORTS:
+                USED_PORTS.add(port)
+                ports.append(port)
     return ports
 
 
@@ -229,16 +236,33 @@ class Cluster:
         log(f"{len(self.up())} nodes have the same {len(expected_ids)} streams and all keys")
 
 
-def read_packets(path):
-    """[(stream index, checksum)] of a framemd5 file."""
-    packets = []
-    with contextlib.suppress(FileNotFoundError):
-        for line in path.read_text().splitlines():
-            fields = [field.strip() for field in line.split(",")]
-            # A line that is still being written has no complete checksum.
-            if not line.startswith("#") and len(fields) == 6 and len(fields[5]) == 32:
-                packets.append((int(fields[0]), fields[5]))
-    return packets
+def framemd5_outputs(base):
+    """ffmpeg arguments for one checksum file per track.
+
+    In a common file ffmpeg sorts the packets by time, and holds one track back
+    for good when the timestamps start again after a takeover.
+    """
+    return [
+        argument
+        for track, kind in enumerate("va")
+        for argument in ("-map", f"0:{kind}", "-c", "copy", "-flush_packets", "1",
+                         "-f", "framemd5", f"{base}.{track}.md5")
+    ]  # fmt: skip
+
+
+def read_packets(base):
+    """The checksums of the packets of both tracks: [video, audio]."""
+    tracks = []
+    for track in (0, 1):
+        sums = []
+        with contextlib.suppress(FileNotFoundError):
+            for line in Path(f"{base}.{track}.md5").read_text().splitlines():
+                fields = [field.strip() for field in line.split(",")]
+                # A line that is still being written has no complete checksum.
+                if not line.startswith("#") and len(fields) == 6 and len(fields[5]) == 32:
+                    sums.append(fields[5])
+        tracks.append(sums)
+    return tracks
 
 
 class Source:
@@ -255,15 +279,12 @@ class Source:
              "-c:a", "aac", "-b:a", "64k", "-f", "flv", str(path)],
             check=True,
         )  # fmt: skip
-        sums = path.with_suffix(".md5")
         subprocess.run(
-            ["ffmpeg", "-loglevel", "error", "-y", "-i", str(path), "-map", "0:v",
-             "-map", "0:a", "-c", "copy", "-f", "framemd5", str(sums)],
+            ["ffmpeg", "-loglevel", "error", "-y", "-i", str(path), *framemd5_outputs(path)],
             check=True,
-        )  # fmt: skip
-        packets = read_packets(sums)
-        self.tracks = {i: [md5 for s, md5 in packets if s == i] for i in (0, 1)}
-        self.index = {i: {md5: n for n, md5 in enumerate(t)} for i, t in self.tracks.items()}
+        )
+        self.tracks = read_packets(path)
+        self.index = [{md5: n for n, md5 in enumerate(track)} for track in self.tracks]
         for track in (0, 1):
             if len(self.index[track]) != len(self.tracks[track]):
                 raise Failure("the packets of the source are not unique")
@@ -294,13 +315,12 @@ class Viewer:
     def __init__(self, node, play_key, artifacts, name):
         self.node = node
         self.name = name
-        self.path = artifacts / f"viewer-{name}.md5"
+        self.path = artifacts / f"viewer-{name}"
         with open(artifacts / f"viewer-{name}.log", "ab") as output:
             self.process = subprocess.Popen(
                 ["ffmpeg", "-nostdin", "-loglevel", "warning", "-y",
                  "-i", f"rtmp://127.0.0.1:{node.rtmp}/live/{play_key}",
-                 "-map", "0:v", "-map", "0:a", "-c", "copy", "-flush_packets", "1",
-                 "-f", "framemd5", str(self.path)],
+                 *framemd5_outputs(self.path)],
                 stdout=output, stderr=output,
             )  # fmt: skip
 
@@ -310,9 +330,7 @@ class Viewer:
     def receiving(self, source, after=0):
         """Whether video of ``source`` arrived, from packet ``after`` on."""
         index = source.index[0]
-        return any(
-            index.get(md5, -1) >= after for s, md5 in read_packets(self.path) if s == 0
-        )
+        return any(index.get(md5, -1) >= after for md5 in read_packets(self.path)[0])
 
     def stop(self):
         # ffmpeg would wait for the next packet before it reacts to a signal.
@@ -325,7 +343,7 @@ class Viewer:
         last = []
         for track, kind in ((0, "video"), (1, "audio")):
             index = source.index[track]
-            got = [index.get(md5) for s, md5 in packets if s == track]
+            got = [index.get(md5) for md5 in packets[track]]
             got_known = [n for n in got if n is not None]
             if len(got_known) != len(got):
                 raise Failure(f"{self.name}: {len(got) - len(got_known)} changed {kind} packets")
@@ -343,7 +361,7 @@ class Viewer:
                     )
             last.append(got[-1])
         if ended:
-            log(f"{self.name}: {len(packets)} packets, complete")
+            log(f"{self.name}: {sum(map(len, packets))} packets, complete")
         return last
 
 
@@ -518,7 +536,7 @@ class Test:
 
     def verify_until_takeover(self, viewer, source):
         """A viewer stays connected and sees the encoder start again."""
-        packets = [md5 for s, md5 in read_packets(viewer.path) if s == 0][1:]
+        packets = read_packets(viewer.path)[0][1:]
         got = [source.index[0].get(md5) for md5 in packets]
         restarts = 0
         for a, b in zip(got, got[1:]):
