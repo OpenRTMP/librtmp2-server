@@ -43,6 +43,7 @@ from pathlib import Path
 
 TOKEN = "cluster-live-test-token-0123456789abcdef"
 SECRET = "cluster-live-test-secret-0123456789abcdef"
+CLUSTER_PATH = "/cluster"
 SOURCE_SECONDS = 300
 GOP_SECONDS = 1
 # Video at 30 frames per second, AAC with 1024 samples per packet.
@@ -179,7 +180,7 @@ class Cluster:
             "LRTMP2_CLUSTER_JOIN_PROOF": member.api("POST", "/cluster/join-proof", body)["proof"],
         }
         node.start()
-        wait_for(f"node {node.id} to answer", lambda: node.api("GET", "/cluster"))
+        wait_for(f"node {node.id} to answer", lambda: node.api("GET", CLUSTER_PATH))
         wait_for(
             f"node {node.id} to become a voter",
             lambda: member.api("POST", f"/cluster/nodes/{node.id}/promote"),
@@ -187,14 +188,14 @@ class Cluster:
 
     def form(self):
         self[1].start()
-        wait_for("node 1 to lead", lambda: self[1].api("GET", "/cluster")["leader_id"] == 1)
+        wait_for("node 1 to lead", lambda: self[1].api("GET", CLUSTER_PATH)["leader_id"] == 1)
         for node in self.nodes[1:]:
             self.join(node, self[1])
         self.wait_healthy()
 
     def leader(self):
         def agreed():
-            leaders = {n.api("GET", "/cluster")["leader_id"] for n in self.up()}
+            leaders = {n.api("GET", CLUSTER_PATH)["leader_id"] for n in self.up()}
             leader = leaders.pop()
             return leader if not leaders and leader and self[leader].running() else None
 
