@@ -1,13 +1,11 @@
 # Operations: SQLite data and API token
 
-`librtmp2-server` keeps its persistent state in one SQLite database. The path
-must be supplied through `LRTMP2_DB` or `LRTMP2_DB_PATH`; the Docker image uses
-`/data/server.db`.
+`librtmp2-server` keeps its persistent state in one SQLite database. The path must be supplied
+through `LRTMP2_DB` or `LRTMP2_DB_PATH`; the Docker image uses `/data/server.db`.
 
-This guide uses offline backups and restores: stop the server before copying
-the database and keep it stopped until the copy or restore is complete. The
-server enables SQLite WAL mode, so a running database may also have
-`server.db-wal` and `server.db-shm` files. Copying only `server.db` while the
+This guide uses offline backups and restores: stop the server before copying the database and keep
+it stopped until the copy or restore is complete. The server enables SQLite WAL mode, so a running
+database may also have `server.db-wal` and `server.db-shm` files. Copying only `server.db` while the
 server is running is not a consistent backup.
 
 ## What the database contains
@@ -19,32 +17,30 @@ The database contains:
 - per-viewer play keys;
 - publisher/player session rows and collected stats samples.
 
-Listener settings, TLS certificates and keys, logs, and the server `.env` file
-are not stored in SQLite. Back them up separately when they are part of the
-deployment.
+Listener settings, TLS certificates and keys, logs, and the server `.env` file are not stored in
+SQLite. Back them up separately when they are part of the deployment.
 
-When clustering is enabled (`CLUSTER_ENABLED=true`, binary built with
-`--features cluster`), the same database file also holds `raft_*` tables and
-`stream_owners`. Each node must keep its **own** DB file — do not share one
-SQLite file across nodes. See [clustering.md](clustering.md) for reseed rules
-before joining a cluster with a previously used database.
+When clustering is enabled (`CLUSTER_ENABLED=true`, binary built with `--features cluster`), the
+same database file also holds `raft_*` tables and `stream_owners`. Each node must keep its **own**
+DB file — do not share one SQLite file across nodes. See [clustering.md](clustering.md) for reseed
+rules before joining a cluster with a previously used database.
 
 ## Support status
 
-| Operation | Status |
-| --- | --- |
-| Stop the server, copy the complete database directory, then restart | Supported |
-| Restore a stopped server from a complete offline backup | Supported |
-| Move a stopped Docker volume or bind-mounted data directory | Supported |
-| Use `LRTMP2_API_TOKEN` to seed an empty database on first startup | Supported |
-| Change `LRTMP2_API_TOKEN` after a token is already stored | Not a rotation mechanism; the stored database token wins |
-| Replace the token directly in SQLite while the server is stopped | Manual; no supported rotation CLI or API exists yet |
-| Copy only `server.db` while the server is running | Unsupported |
+| Operation                                                           | Status                                                   |
+| ------------------------------------------------------------------- | -------------------------------------------------------- |
+| Stop the server, copy the complete database directory, then restart | Supported                                                |
+| Restore a stopped server from a complete offline backup             | Supported                                                |
+| Move a stopped Docker volume or bind-mounted data directory         | Supported                                                |
+| Use `LRTMP2_API_TOKEN` to seed an empty database on first startup   | Supported                                                |
+| Change `LRTMP2_API_TOKEN` after a token is already stored           | Not a rotation mechanism; the stored database token wins |
+| Replace the token directly in SQLite while the server is stopped    | Manual; no supported rotation CLI or API exists yet      |
+| Copy only `server.db` while the server is running                   | Unsupported                                              |
 
 ## Native backup
 
-First identify the exact database path used by the running service. In the
-examples below, replace `/var/lib/librtmp2-server/server.db` with that path.
+First identify the exact database path used by the running service. In the examples below, replace
+`/var/lib/librtmp2-server/server.db` with that path.
 
 1. Stop the server with the same supervisor used to start it:
 
@@ -52,8 +48,7 @@ examples below, replace `/var/lib/librtmp2-server/server.db` with that path.
    sudo systemctl stop <service-name>
    ```
 
-2. Create a private backup directory and copy the database plus any WAL
-   sidecars:
+2. Create a private backup directory and copy the database plus any WAL sidecars:
 
    ```bash
    DB=/var/lib/librtmp2-server/server.db
@@ -75,16 +70,13 @@ examples below, replace `/var/lib/librtmp2-server/server.db` with that path.
    curl --fail --silent --show-error http://127.0.0.1:8080/api/v1/health
    ```
 
-Store the backup as sensitive data: it contains the API token and every stream
-key.
+Store the backup as sensitive data: it contains the API token and every stream key.
 
 ## Native restore
 
-Restore into a new path first. This keeps the current database available for a
-quick rollback.
+Restore into a new path first. This keeps the current database available for a quick rollback.
 
-1. Stop the server and make a fresh pre-restore backup using the procedure
-   above.
+1. Stop the server and make a fresh pre-restore backup using the procedure above.
 2. Copy the selected backup into a new private directory:
 
    ```bash
@@ -105,36 +97,32 @@ quick rollback.
    }
    ```
 
-   `BACKUP_DIR` must point at the backup you selected to restore, not
-   necessarily the fresh pre-restore backup made in the previous step. The
-   `test -f` check guards against pointing the server at an empty
-   `RESTORE_DIR`, which would otherwise make it silently bootstrap a brand
-   new, empty database and token.
+   `BACKUP_DIR` must point at the backup you selected to restore, not necessarily the fresh
+   pre-restore backup made in the previous step. The `test -f` check guards against pointing the
+   server at an empty `RESTORE_DIR`, which would otherwise make it silently bootstrap a brand new,
+   empty database and token.
 
-3. Stop the server again (the backup procedure's step 3 started it). Point
-   `LRTMP2_DB` at `/var/lib/librtmp2-server-restored/server.db`. The server
-   reads `LRTMP2_DB` before `LRTMP2_DB_PATH`, so if the service environment
-   already sets `LRTMP2_DB_PATH`, either update `LRTMP2_DB` to override it or
-   unset/align `LRTMP2_DB_PATH` too — otherwise the service keeps using the
-   old database. Then start the server.
-4. Run the verification checks below. Keep the old directory unchanged until
-   verification succeeds.
+3. Stop the server again (the backup procedure's step 3 started it). Point `LRTMP2_DB` at
+   `/var/lib/librtmp2-server-restored/server.db`. The server reads `LRTMP2_DB` before
+   `LRTMP2_DB_PATH`, so if the service environment already sets `LRTMP2_DB_PATH`, either update
+   `LRTMP2_DB` to override it or unset/align `LRTMP2_DB_PATH` too — otherwise the service keeps
+   using the old database. Then start the server.
+4. Run the verification checks below. Keep the old directory unchanged until verification succeeds.
 
-To roll back, stop the server, restore the previous database path in the
-service environment, and start it again.
+To roll back, stop the server, restore the previous database path in the service environment, and
+start it again.
 
 ## Docker named-volume backup
 
-The quickstart container is named `librtmp2-server` and mounts a named volume
-at `/data`. Confirm the actual volume name before continuing:
+The quickstart container is named `librtmp2-server` and mounts a named volume at `/data`. Confirm
+the actual volume name before continuing:
 
 ```bash
 docker inspect librtmp2-server \
   --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}'
 ```
 
-Set `DATA_VOLUME` to that output and `IMAGE` to the exact image tag or digest
-used by the container:
+Set `DATA_VOLUME` to that output and `IMAGE` to the exact image tag or digest used by the container:
 
 ```bash
 DATA_VOLUME=librtmp2-server-data
@@ -157,15 +145,13 @@ test -s "$BACKUP_DIR/$ARCHIVE" || {
 docker start librtmp2-server
 ```
 
-Each run writes a distinct, timestamped archive so re-running the backup never
-overwrites a prior recovery point. This archives the whole volume, including
-any WAL sidecars.
+Each run writes a distinct, timestamped archive so re-running the backup never overwrites a prior
+recovery point. This archives the whole volume, including any WAL sidecars.
 
 ## Docker named-volume restore or migration
 
-Restore into a new named volume instead of overwriting the existing one. Set
-`ARCHIVE` to the filename of the backup you selected to restore, not
-necessarily the most recent one:
+Restore into a new named volume instead of overwriting the existing one. Set `ARCHIVE` to the
+filename of the backup you selected to restore, not necessarily the most recent one:
 
 ```bash
 RESTORE_VOLUME=librtmp2-server-data-restored
@@ -188,29 +174,26 @@ docker run --rm --user 0 --entrypoint sh \
       test -f /data/server.db"
 ```
 
-Stop the old container, but keep it (do not remove it) so it stays available
-for rollback. Create the replacement under a temporary name — for example
-`librtmp2-server-restored` — with the same ports and environment but mounting
-`"$RESTORE_VOLUME":/data`. For Compose, change the volume mapping to the
-restored external volume and set `container_name` to the temporary name before
-running `docker compose up -d`.
+Stop the old container, but keep it (do not remove it) so it stays available for rollback. Create
+the replacement under a temporary name — for example `librtmp2-server-restored` — with the same
+ports and environment but mounting `"$RESTORE_VOLUME":/data`. For Compose, change the volume mapping
+to the restored external volume and set `container_name` to the temporary name before running
+`docker compose up -d`.
 
-For migration to another host, copy `librtmp2-data.tar.gz` over a secure
-channel, create a new volume there, and run the same restore command. Do not
-start both copies against a shared database or expose both with the same stream
-keys.
+For migration to another host, copy `librtmp2-data.tar.gz` over a secure channel, create a new
+volume there, and run the same restore command. Do not start both copies against a shared database
+or expose both with the same stream keys.
 
-Keep the old stopped container and volume until the restored deployment passes
-the verification checks below. Only then remove the old container and rename
-the replacement to `librtmp2-server` (or update the Compose `container_name`
-and re-apply). Rollback before that point is starting the old container again;
-rollback after that point is switching the replacement container back to the
-old volume.
+Keep the old stopped container and volume until the restored deployment passes the verification
+checks below. Only then remove the old container and rename the replacement to `librtmp2-server` (or
+update the Compose `container_name` and re-apply). Rollback before that point is starting the old
+container again; rollback after that point is switching the replacement container back to the old
+volume.
 
 ## Docker bind mounts
 
-For a bind mount such as `-v /srv/librtmp2:/data`, stop the container and
-archive the complete host directory:
+For a bind mount such as `-v /srv/librtmp2:/data`, stop the container and archive the complete host
+directory:
 
 ```bash
 DATA_DIR=/srv/librtmp2
@@ -228,13 +211,12 @@ test -s "$BACKUP_DIR/$ARCHIVE" || {
 docker start librtmp2-server
 ```
 
-Each run writes a distinct, timestamped archive so re-running the backup never
-overwrites a prior recovery point.
+Each run writes a distinct, timestamped archive so re-running the backup never overwrites a prior
+recovery point.
 
-Restore into a new host directory, preserve restrictive permissions, and mount
-that directory at `/data` in the replacement container. Set `ARCHIVE` to the
-filename of the backup you selected to restore, not necessarily the most
-recent one:
+Restore into a new host directory, preserve restrictive permissions, and mount that directory at
+`/data` in the replacement container. Set `ARCHIVE` to the filename of the backup you selected to
+restore, not necessarily the most recent one:
 
 ```bash
 RESTORE_DIR=/srv/librtmp2-restored
@@ -262,28 +244,27 @@ docker run --rm --user 0 --entrypoint sh \
 
 On startup the server reads the `api_token` row from SQLite first:
 
-- If a non-empty token is stored, that token is used. A different
-  `LRTMP2_API_TOKEN` value only produces a warning.
-- If the database has no token, a valid `LRTMP2_API_TOKEN` process environment
-  variable is stored and used.
-- If neither exists, the server generates a 64-character hexadecimal token,
-  stores it, and prints it once to stderr.
+- If a non-empty token is stored, that token is used. A different `LRTMP2_API_TOKEN` value only
+  produces a warning.
+- If the database has no token, a valid `LRTMP2_API_TOKEN` process environment variable is stored
+  and used.
+- If neither exists, the server generates a 64-character hexadecimal token, stores it, and prints it
+  once to stderr.
 
-The `.env` config loader intentionally ignores `LRTMP2_API_TOKEN`; it must be a
-real process environment variable during the first startup of an empty
-database. Restoring a database also restores its token.
+The `.env` config loader intentionally ignores `LRTMP2_API_TOKEN`; it must be a real process
+environment variable during the first startup of an empty database. Restoring a database also
+restores its token.
 
 ### Manual in-place token replacement
 
-There is currently no supported API or CLI for rotating the token while
-preserving the rest of the database. If an in-place rotation is required, the
-following is a manual operation grounded in the current `settings` schema.
-Schedule downtime and take a backup first.
+There is currently no supported API or CLI for rotating the token while preserving the rest of the
+database. If an in-place rotation is required, the following is a manual operation grounded in the
+current `settings` schema. Schedule downtime and take a backup first.
 
 1. Stop `librtmp2-server` and the `librtmp2-server-panel`.
-2. Run this on the stopped database. It generates a token without putting it
-   in shell history or process arguments, writes it to a mode-`0600` file, and
-   updates exactly the existing `api_token` row:
+2. Run this on the stopped database. It generates a token without putting it in shell history or
+   process arguments, writes it to a mode-`0600` file, and updates exactly the existing `api_token`
+   row:
 
    ```bash
    DB=/var/lib/librtmp2-server/server.db
@@ -329,19 +310,15 @@ Schedule downtime and take a backup first.
    PY
    ```
 
-3. Set `LRTMP2_API_TOKEN` to the value in `TOKEN_FILE` as a real process
-   environment variable for the panel (for example, a systemd `Environment=`
-   or `EnvironmentFile=` unit drop-in outside the panel's own `.env`, or a
-   Docker/Compose `environment:`/`--env-file` entry), not by adding it to the
-   panel's `.env` file. Keep the token out of command-line arguments and
-   shell history.
-4. Start the server, then start the panel, and run both verification requests
-   below.
+3. Set `LRTMP2_API_TOKEN` to the value in `TOKEN_FILE` as a real process environment variable for
+   the panel (for example, a systemd `Environment=` or `EnvironmentFile=` unit drop-in outside the
+   panel's own `.env`, or a Docker/Compose `environment:`/`--env-file` entry), not by adding it to
+   the panel's `.env` file. Keep the token out of command-line arguments and shell history.
+4. Start the server, then start the panel, and run both verification requests below.
 5. After every client has been updated, securely remove `TOKEN_FILE`.
 
-If verification fails, stop the server and panel, restore the pre-rotation
-database backup, restore the old panel token, and start the server followed by
-the panel.
+If verification fails, stop the server and panel, restore the pre-rotation database backup, restore
+the old panel token, and start the server followed by the panel.
 
 ## Verification
 
@@ -352,8 +329,8 @@ curl --fail --silent --show-error \
   http://127.0.0.1:8080/api/v1/health
 ```
 
-Then read the token without placing it in curl's process arguments and verify
-an authenticated request:
+Then read the token without placing it in curl's process arguments and verify an authenticated
+request:
 
 ```bash
 read -r -s -p 'API token: ' API_TOKEN
@@ -365,6 +342,5 @@ EOF
 unset API_TOKEN
 ```
 
-For a restore or migration, compare the returned stream IDs with the source
-deployment. A public health response alone does not prove that the intended
-database or API token was restored.
+For a restore or migration, compare the returned stream IDs with the source deployment. A public
+health response alone does not prove that the intended database or API token was restored.
