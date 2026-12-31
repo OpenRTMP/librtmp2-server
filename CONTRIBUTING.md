@@ -19,14 +19,18 @@ cargo clippy --all-targets -- -D warnings  # Lint (same as CI)
 
 ## Test workflows
 
+**Tests** (`tests.yml`) runs on every pull request and collects the workflows marked with *. Each can also be started on its own.
+
 | Workflow | What it checks | By hand |
 | --- | --- | --- |
-| Tests | Unit and integration tests on x86-64, ARM64 and the minimum Rust version, Docker image | `cargo test --features test-support,cluster` |
-| Integration tests | The release binary: smoke, RTMP conformance, packet loss, media outputs, NOALBS | `scripts/smoke-test.sh`, `conformance-check.sh`, `resilience-test.sh`, `media-outputs-check.sh`, `noalbs-check.sh` |
+| Unit tests* | Unit and integration tests on x86-64, ARM64 and the minimum Rust version, Docker image | `cargo test --features test-support,cluster` |
+| E2E tests* | RTMP and HTTP together | `cargo test --features test-support --test rtmp_http_e2e` |
+| Cluster tests* | 5 and 10 servers that crash, leave and return while people stream and watch | `scripts/cluster-live-test.py 5` (build with `--features cluster`) |
+| Integration tests* | The release binary: smoke, RTMP conformance, packet loss, media outputs, NOALBS | `scripts/smoke-test.sh`, `conformance-check.sh`, `resilience-test.sh`, `media-outputs-check.sh`, `noalbs-check.sh` |
 | Interop matrix, Moblin | Real encoders and players over RTMP and RTMPS | `scripts/interop-cell.sh` |
-| Fuzz, Sanitizers | Parsers in `fuzz/`; unit tests under ASan and TSan | `cargo +nightly fuzz run <target>` |
-| Supply chain | Licenses, advisories and sources (`deny.toml`), SBOM | `cargo deny --all-features check` |
-| Lint | Workflows, shell scripts, documentation against the source | `python3 scripts/docs-check.py` |
+| Fuzz*, Sanitizers* | Parsers in `fuzz/`; unit tests under ASan and TSan | `cargo +nightly fuzz run <target>` |
+| Supply chain* | Licenses, advisories and sources (`deny.toml`), SBOM | `cargo deny --all-features check` |
+| Lint* | Workflows, shell scripts, documentation against the source | `python3 scripts/docs-check.py` |
 | Soak test | Hours of streaming, started by hand | `scripts/soak-test.sh` |
 
 The scripts need `ffmpeg`, `jq` and a release build, and describe their options at the top.

@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# Collects the test workflows: one run per change with all of their jobs. Each
+# of them can also be started on its own under Actions.
+#
+# Workflows that only concern some files or take hours start by themselves:
+# interop-matrix.yml, moblin.yml, stats-benchmarks.yml and soak-test.yml.
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Lint
+    uses: ./.github/workflows/lint.yml
+
+  unit:
+    name: Unit
+    uses: ./.github/workflows/unit-tests.yml
+
+  e2e:
+    name: E2E
+    uses: ./.github/workflows/e2e-tests.yml
+
+  integration:
+    name: Integration
+    uses: ./.github/workflows/integration-tests.yml
+
+  cluster:
+    name: Cluster
+    uses: ./.github/workflows/cluster-tests.yml
+
+  sanitizers:
+    name: Sanitizers
+    uses: ./.github/workflows/sanitizers.yml
+
+  fuzz:
+    name: Fuzz
+    uses: ./.github/workflows/fuzz.yml
+
+  supply-chain:
+    name: Supply chain
+    uses: ./.github/workflows/supply-chain.yml

@@ -1,9 +1,17 @@
-name: Tests
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 Alexander Wagner
+#
+# The Rust tests on x86-64, ARM64 and the minimum Rust version, and the Docker
+# image. Called by tests.yml.
+
+name: Unit tests
 
 on:
-  push:
-  pull_request:
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -41,9 +49,6 @@ jobs:
 
     - name: Run cluster tests
       run: cargo test --lib --verbose --features cluster,test-support -- --test-threads=1
-
-    - name: Run E2E integration tests
-      run: cargo test --verbose --features test-support --test rtmp_http_e2e -- --test-threads=1
 
   test-arm64:
     name: cargo test (ARM64)

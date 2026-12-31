@@ -1,9 +1,8 @@
 name: Update Cargo.lock
 
+# Renovate updates the versions in Cargo.lock. This only brings the lockfile in
+# line with a changed Cargo.toml and leaves every other version alone.
 on:
-  # Branches only: a release tag is a detached checkout that cannot be pushed to.
-  push:
-    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -12,7 +11,6 @@ permissions:
 
 jobs:
   update-cargo-lock:
-    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
 
     steps:
@@ -26,7 +24,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Update Cargo.lock
-        run: cargo generate-lockfile
+        run: cargo metadata --all-features --format-version 1 > /dev/null
 
       - name: Commit updated Cargo.lock
         id: commit-lock
@@ -51,5 +49,4 @@ jobs:
           BRANCH_NAME: ${{ github.ref_name }}
         run: |
           gh workflow run tests.yml --ref "$BRANCH_NAME"
-          gh workflow run e2e-tests.yml --ref "$BRANCH_NAME"
           gh workflow run benchmarks.yml --ref "$BRANCH_NAME"
