@@ -65,6 +65,9 @@ pub struct ServerConfig {
     pub http_rate_limit_stats: usize,
     /// Max requests per window for all other HTTP routes.
     pub http_rate_limit_default: usize,
+    /// Max HTTP connections open at the same time. The server uses at most
+    /// half of the process' open-file limit, whatever is configured here.
+    pub http_max_connections: usize,
     /// Maximum accepted HTTP request body size (bytes).
     pub http_max_body_bytes: usize,
 
@@ -77,6 +80,11 @@ pub struct ServerConfig {
     /// 0=error, 1=warn, 2=info, 3=debug
     pub log_level: i32,
     pub log_file: String,
+    /// How much of an IP address log lines show; `None` leaves it to
+    /// `privacy_mode`.
+    pub log_ip: Option<crate::logger::IpDisplay>,
+    /// Data protection preset: shortens IP addresses in the log.
+    pub privacy_mode: bool,
 
     /// Optional HA cluster settings (compiled only with `--features cluster`).
     /// Runtime default remains disabled (`CLUSTER_ENABLED=false`).
@@ -105,11 +113,14 @@ impl Default for ServerConfig {
             http_rate_limit_api: 120,
             http_rate_limit_stats: 300,
             http_rate_limit_default: 60,
+            http_max_connections: 1024,
             http_max_body_bytes: 64 * 1024,
             api_token: String::new(),
             config_file: String::new(),
             log_level: 2,
             log_file: String::new(),
+            log_ip: None,
+            privacy_mode: false,
             #[cfg(feature = "cluster")]
             cluster: crate::cluster::ClusterConfig::default(),
         }
@@ -117,6 +128,16 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// How much of an IP address log lines show.
+    pub fn ip_display(&self) -> crate::logger::IpDisplay {
+        use crate::logger::IpDisplay;
+        self.log_ip.unwrap_or(if self.privacy_mode {
+            IpDisplay::Net24
+        } else {
+            IpDisplay::Full
+        })
+    }
+
     /// Memory limits passed into the librtmp2 server instance.
     pub fn rtmp_resource_limits(&self) -> librtmp2::ResourceLimits {
         librtmp2::ResourceLimits {
@@ -404,12 +425,31 @@ fn apply_kv(config: &mut ServerConfig, key: &str, val: &str) {
                 config.http_rate_limit_default = v;
             }
         }
+        "HTTP_MAX_CONNECTIONS" => {
+            if let Some(v) = parse_rate_limit_count(val, 65_536, key) {
+                config.http_max_connections = v;
+            }
+        }
         "HTTP_MAX_BODY_BYTES" => config.http_max_body_bytes = parse_max_body_bytes(val),
         "LOG_LEVEL" => match val.parse::<i32>() {
             Ok(v) if (0..=3).contains(&v) => config.log_level = v,
             _ => eprintln!("Config: ignoring invalid LOG_LEVEL value '{val}' (expected 0-3)"),
         },
         "LOG_FILE" => config.log_file = val.to_string(),
+        "PRIVACY_MODE" => match parse_bool(val) {
+            Some(v) => config.privacy_mode = v,
+            None => {
+                eprintln!(
+                    "Config: ignoring invalid PRIVACY_MODE value '{val}' (expected a boolean)"
+                )
+            }
+        },
+        "LOG_IP" => match crate::logger::IpDisplay::parse(val) {
+            Some(v) => config.log_ip = Some(v),
+            None => {
+                eprintln!("Config: ignoring invalid LOG_IP value '{val}' (expected full, 24 or 16)")
+            }
+        },
         _ => {} // Unknown keys are silently ignored.
     }
 }
@@ -583,6 +623,12 @@ where
         config.http_rate_limit_default = count;
     }
 
+    if let Some(v) = get("LRTMP2_HTTP_MAX_CONNECTIONS")
+        && !v.is_empty()
+    {
+        apply_kv(config, "HTTP_MAX_CONNECTIONS", &v);
+    }
+
     if let Some(v) = get("LRTMP2_HTTP_MAX_BODY_BYTES")
         && !v.is_empty()
     {
@@ -594,6 +640,18 @@ where
             Ok(lvl) if (0..=3).contains(&lvl) => config.log_level = lvl,
             _ => crate::log_warn!("Ignoring invalid LRTMP2_LOG_LEVEL value '{v}' (expected 0-3)"),
         }
+    }
+
+    if let Some(v) = get("LRTMP2_LOG_IP")
+        && !v.is_empty()
+    {
+        apply_kv(config, "LOG_IP", &v);
+    }
+
+    if let Some(v) = get("LRTMP2_PRIVACY_MODE")
+        && !v.is_empty()
+    {
+        apply_kv(config, "PRIVACY_MODE", &v);
     }
 
     #[cfg(feature = "cluster")]
@@ -635,6 +693,46 @@ mod tests {
         assert_eq!(config.http_rate_limit_stats, off);
         assert_eq!(config.http_rate_limit_api, 120);
         assert_eq!(parse_stats_rate_limit("500", "k"), Some(500));
+    }
+
+    #[test]
+    fn http_connection_limit_and_log_ip_come_from_file_and_env() {
+        use crate::logger::IpDisplay;
+
+        let mut config = ServerConfig::default();
+        assert_eq!(config.http_max_connections, 1024);
+        assert_eq!(config.ip_display(), IpDisplay::Full);
+        apply_kv(&mut config, "HTTP_MAX_CONNECTIONS", "64");
+        apply_kv(&mut config, "LOG_IP", "24");
+        apply_kv(&mut config, "LOG_IP", "half");
+        assert_eq!(config.http_max_connections, 64);
+        assert_eq!(config.ip_display(), IpDisplay::Net24);
+
+        let env = HashMap::from([
+            ("LRTMP2_HTTP_MAX_CONNECTIONS", "32"),
+            ("LRTMP2_LOG_IP", "16"),
+        ]);
+        config_apply_env_from(&mut config, |key| env.get(key).map(|v| v.to_string())).unwrap();
+        assert_eq!(config.http_max_connections, 32);
+        assert_eq!(config.ip_display(), IpDisplay::Net16);
+    }
+
+    #[test]
+    fn privacy_mode_shortens_addresses_unless_log_ip_says_otherwise() {
+        use crate::logger::IpDisplay;
+
+        let load = |vars: &[(&str, &str)]| {
+            let env: HashMap<_, _> = vars.iter().copied().collect();
+            let mut config = ServerConfig::default();
+            config_apply_env_from(&mut config, |key| env.get(key).map(|v| v.to_string())).unwrap();
+            config.ip_display()
+        };
+        assert_eq!(load(&[("LRTMP2_PRIVACY_MODE", "1")]), IpDisplay::Net24);
+        assert_eq!(load(&[("LRTMP2_PRIVACY_MODE", "often")]), IpDisplay::Full);
+        assert_eq!(
+            load(&[("LRTMP2_PRIVACY_MODE", "1"), ("LRTMP2_LOG_IP", "full")]),
+            IpDisplay::Full
+        );
     }
 
     #[test]

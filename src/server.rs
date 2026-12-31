@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
-use crate::auth_worker::{self, AuthCompletion, AuthKind, AuthWorkerHandle};
+use crate::auth_worker::{self, AuthCompletion, AuthKind, AuthWorkerHandle, next_request_id};
 use crate::config::ServerConfig;
 use crate::db::Db;
 use crate::http::{self, AppState};
@@ -1059,9 +1059,8 @@ pub(crate) fn rtmp_play_auth_cb(conn_id: u64, app: &str, play_key: &str) -> Auth
 }
 
 thread_local! {
-    /// Set when [`fast_authorize_play`] or [`fast_authorize_publish`]
-    /// allowed a request during this thread's
-    /// `server.poll`; taken by [`process_server_connections`] so the loop
+    /// Set when [`fast_authorize_play`] allowed a request during this
+    /// thread's `server.poll`; taken by [`process_server_connections`] so the loop
     /// re-polls at once, as it does for a worker completion.
     static FAST_AUTH_ALLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1069,6 +1068,11 @@ thread_local! {
 /// Answers a publish from the bridge's key cache without waiting on the auth
 /// worker (see `DbRtmpBridge::try_fast_authorize_publish`), queueing only the
 /// session's row write. `None` hands the request to the worker as usual.
+///
+/// The grant is applied right after this `server.poll` like a worker
+/// completion, not returned as `Allow`: the library would then send
+/// `Publish.Start` while relaying is still off for the connection, and drop
+/// media the publisher answers with within the same poll -- its codec headers.
 fn fast_authorize_publish(
     conn_id: u64,
     app: &str,
@@ -1084,10 +1088,18 @@ fn fast_authorize_publish(
         bridge.cancel_fast_publish(conn_id, &row);
         return Some(AuthorizationResult::Deny);
     }
-    // As a worker completion does in `apply_auth_completion`.
-    bump_publish_generation(conn_id);
-    FAST_AUTH_ALLOWED.with(|flag| flag.set(true));
-    Some(AuthorizationResult::Allow)
+    let request_id = next_request_id();
+    HELD_PUBLISHES.with(|held| {
+        held.borrow_mut().push(AuthCompletion {
+            kind: AuthKind::Publish,
+            conn_id,
+            allow: true,
+            request_id,
+            publisher_id: Some(row.id),
+            player_id: None,
+        });
+    });
+    Some(AuthorizationResult::Pending { request_id })
 }
 
 /// Answers a play from the bridge's play-key cache without waiting on the
@@ -1194,8 +1206,10 @@ fn apply_auth_completion(
 }
 
 thread_local! {
-    /// Granted publishes of this poll thread that wait until the publisher
-    /// they replace is gone (see `DbRtmpBridge::waits_for_displaced_publisher`).
+    /// Granted publishes of this poll thread: those [`fast_authorize_publish`]
+    /// admitted during the current `server.poll`, and those that wait until
+    /// the publisher they replace is gone (see
+    /// `DbRtmpBridge::waits_for_displaced_publisher`).
     static HELD_PUBLISHES: RefCell<Vec<AuthCompletion>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -2232,11 +2246,9 @@ impl ServerApp {
             }
         );
 
-        let http_result = axum::serve(
-            http_listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
+        let http_limits =
+            crate::http_serve::HttpConnectionLimits::new(self.config.http_max_connections);
+        crate::http_serve::serve(http_listener, app, http_limits, async move {
             tokio::select! {
                 () = shutdown => {},
                 _ = rtmp_dead_rx.recv() => {
@@ -2246,8 +2258,7 @@ impl ServerApp {
                 }
             }
         })
-        .await
-        .map_err(|e| format!("HTTP server error: {e}"));
+        .await;
 
         crate::log_info!("Shutting down...");
         // Stop and join every RTMP shard thread before tearing down Raft:
@@ -2272,7 +2283,6 @@ impl ServerApp {
         if let Some(mgr) = coordinator.cluster_manager() {
             mgr.shutdown_blocking();
         }
-        http_result?;
         Ok(())
     }
 
@@ -4999,14 +5009,21 @@ mod tests {
         *super::AUTH_WORKER.lock().unwrap() = Some(handle);
         *super::AUTH_WORKER_THREAD.lock().unwrap() = Some(thread);
 
-        // Cached keys are answered on the calling thread.
+        // Cached keys are answered on the calling thread. A publish is granted
+        // after the poll that brought it: `Allow` would invite the publisher
+        // to send its codec headers while relaying is still off.
         bridge.on_connect(1, "127.0.0.1:1001");
-        assert_eq!(
-            super::rtmp_publish_auth_cb(1, "live", &s.publish_key),
-            AuthorizationResult::Allow
-        );
+        let decision = super::rtmp_publish_auth_cb(1, "live", &s.publish_key);
+        let AuthorizationResult::Pending { request_id } = decision else {
+            panic!("a publish must be granted after the poll, got {decision:?}");
+        };
         assert!(bridge.has_publisher(1));
-        assert_eq!(super::publisher_generation(1), 1);
+        let held = super::HELD_PUBLISHES.with(std::cell::RefCell::take);
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            (held[0].conn_id, held[0].request_id, held[0].allow),
+            (1, request_id, true)
+        );
         bridge.on_connect(2, "127.0.0.1:1002");
         assert_eq!(
             super::rtmp_play_auth_cb(2, "live", &s.play_key),

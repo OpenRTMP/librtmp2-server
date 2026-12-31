@@ -58,7 +58,7 @@ struct AuthRequest {
 /// never reused for a different request even across shards.
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
-fn next_request_id() -> u64 {
+pub(crate) fn next_request_id() -> u64 {
     NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
 }
 

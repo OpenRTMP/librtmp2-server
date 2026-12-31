@@ -24,6 +24,9 @@ path = "src/main.rs"
 librtmp2 = { version = "0.17.7", features = ["tls"] }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util", "fs"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["server-graceful", "service", "tokio"] }
+tower-service = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }

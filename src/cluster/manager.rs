@@ -184,6 +184,8 @@ pub struct ClusterManager {
     /// True while a bandwidth probe task is running; the health loop never
     /// awaits the probe, so a stalled subprocess cannot delay heartbeats.
     bandwidth_probe_inflight: Arc<std::sync::atomic::AtomicBool>,
+    /// Set while [`Self::learn_missing_members`] asks the known peers.
+    member_lookup_inflight: std::sync::atomic::AtomicBool,
     media: Arc<MediaHub>,
     meta: Arc<ClusterMeta>,
     ownership: Arc<OwnershipTracker>,
@@ -459,6 +461,7 @@ impl ClusterManager {
             health: Arc::clone(&health),
             admission: Arc::clone(&admission),
             bandwidth_probe_inflight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            member_lookup_inflight: std::sync::atomic::AtomicBool::new(false),
             media: Arc::clone(&media),
             meta: Arc::clone(&meta),
             ownership,
@@ -2589,7 +2592,18 @@ impl ClusterManager {
         }
     }
 
+    /// Take over the addresses of all members `peer_addr` knows.
     async fn refresh_topology_from(&self, peer_addr: &str) -> Result<(), String> {
+        self.apply_topology_from(peer_addr, |_| true).await
+    }
+
+    /// Take over the addresses of the members `peer_addr` knows and `wanted`
+    /// accepts.
+    async fn apply_topology_from(
+        &self,
+        peer_addr: &str,
+        wanted: impl Fn(NodeId) -> bool,
+    ) -> Result<(), String> {
         let (cluster_id, peers) = network::send_topology(
             peer_addr,
             &self.config.secret,
@@ -2604,7 +2618,7 @@ impl ClusterManager {
         }
         let allow_loopback = self.config.allow_loopback_peer_addrs;
         for p in peers {
-            if p.node_id == self.config.node_id {
+            if p.node_id == self.config.node_id || !wanted(p.node_id) {
                 continue;
             }
             if let Err(reason) = crate::cluster::security::validate_cluster_peer_addr(
@@ -2679,6 +2693,75 @@ impl ClusterManager {
             }
         }
         Err(primary_err)
+    }
+
+    /// Members of the Raft configuration whose control or media address this
+    /// node does not know.
+    fn members_without_addrs(&self) -> Vec<NodeId> {
+        let Some(metrics) = self.last_metrics.lock().clone() else {
+            return Vec::new();
+        };
+        metrics
+            .membership_config
+            .membership()
+            .nodes()
+            .map(|(id, _)| *id)
+            .filter(|id| *id != self.config.node_id)
+            .filter(|id| {
+                self.meta
+                    .get(*id)
+                    .is_none_or(|(control, media)| control.is_empty() || media.is_empty())
+            })
+            .collect()
+    }
+
+    /// Learn the addresses of members that joined through another node.
+    ///
+    /// Only the node a member joins through (and the leader) hears its
+    /// addresses. Raft replicates the membership but no media address, and on
+    /// a plaintext cluster a heartbeat does not register one. Without this, a
+    /// node sends no heartbeats to members that joined after it and cannot
+    /// subscribe to their streams. Only the missing members are taken over, so
+    /// that a repeated lookup never refreshes the liveness of a known peer.
+    async fn learn_missing_members(&self) {
+        let peers: Vec<String> = self
+            .meta
+            .all()
+            .into_iter()
+            .filter(|(id, control, _)| *id != self.config.node_id && !control.is_empty())
+            .map(|(_, control, _)| control)
+            .collect();
+        for peer in peers {
+            let missing = self.members_without_addrs();
+            if missing.is_empty() {
+                return;
+            }
+            if self
+                .apply_topology_from(&peer, |id| missing.contains(&id))
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            let still_missing = self.members_without_addrs();
+            let learned: Vec<NodeId> = missing
+                .into_iter()
+                .filter(|id| !still_missing.contains(id))
+                .collect();
+            if learned.is_empty() {
+                continue;
+            }
+            crate::log_info!("Cluster: learned the addresses of nodes {learned:?}");
+            // Viewers that asked for a stream of these nodes before.
+            let streams: Vec<String> = self
+                .db
+                .stream_owner_list()
+                .into_iter()
+                .filter(|owner| learned.contains(&owner.owner_node_id))
+                .map(|owner| owner.stream_id)
+                .collect();
+            self.refresh_subscriptions_for(&streams);
+        }
     }
 
     /// True while any non-self member still has no known media address.
@@ -3151,6 +3234,13 @@ impl ClusterManager {
         // read and the tracker lock; the generation guard rejects a snapshot
         // that predates such a local change instead of overwriting it.
         let generation = self.ownership.generation();
+        // Read before the rows, so that they are at least this recent.
+        let applied = self
+            .raft
+            .metrics()
+            .borrow_watched()
+            .last_applied
+            .map_or(0, |id| id.index);
         let owners = match self.db.stream_owner_list_result() {
             Ok(owners) => owners,
             Err(e) => {
@@ -3158,7 +3248,10 @@ impl ClusterManager {
                 return;
             }
         };
-        let Some(changed) = self.ownership.sync_from_if_unchanged(&owners, generation) else {
+        let Some(changed) = self
+            .ownership
+            .sync_from_if_unchanged(&owners, generation, applied)
+        else {
             crate::log_debug!(
                 "Cluster: ownership snapshot changed while it was read; retrying next tick"
             );
@@ -3326,6 +3419,18 @@ impl ClusterManager {
             let advertise = self.config.advertise_control();
             let media_advertise = self.config.advertise_media();
             self.prune_topology_to_membership();
+            if !self.members_without_addrs().is_empty()
+                && !self.member_lookup_inflight.swap(true, Ordering::AcqRel)
+            {
+                // Off the heartbeat path: a peer that does not answer must not
+                // delay the heartbeats.
+                let mgr = Arc::clone(&self);
+                tokio::spawn(async move {
+                    mgr.learn_missing_members().await;
+                    tokio::time::sleep(Duration::from_millis(TOPOLOGY_RECOVERY_RETRY_MS)).await;
+                    mgr.member_lookup_inflight.store(false, Ordering::Release);
+                });
+            }
             // Emit heartbeats concurrently so a few dead peers cannot exceed
             // the stale threshold waiting on sequential 500ms timeouts.
             let peers: Vec<_> = self
@@ -5605,6 +5710,25 @@ mod tests {
         // Topology recovery with no peers is a no-op.
         m.meta().remove(43);
         m.recover_missing_media_addrs().await;
+    }
+
+    /// Nodes 2 and 3 join through node 1, so node 2 hears nothing of node 3's
+    /// addresses, neither in its own join nor from a plaintext heartbeat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn learns_the_addresses_of_members_that_joined_later() {
+        let n1 = bootstrap(1, |_| {}).await;
+        let n2 = join(&n1, 2, n1.mgr.config.advertise_control()).await;
+        let n3 = join(&n1, 3, n1.mgr.config.advertise_control()).await;
+        let expected = (
+            n3.mgr.config.advertise_control(),
+            n3.mgr.config.advertise_media(),
+        );
+        assert!(
+            wait_until(Duration::from_secs(10), || n2.mgr.meta().get(3).as_ref()
+                == Some(&expected))
+            .await
+        );
+        assert!(n2.mgr.members_without_addrs().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

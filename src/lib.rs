@@ -2,6 +2,7 @@ pub mod auth_worker;
 pub mod config;
 pub mod db;
 pub mod http;
+pub mod http_serve;
 pub mod keygen;
 pub mod logger;
 pub mod media_output;

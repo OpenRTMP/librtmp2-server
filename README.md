@@ -218,6 +218,9 @@ RTMPS_BIND=0.0.0.0:1936
 # HTTP API and UI listener address
 HTTP_BIND=0.0.0.0:8080
 
+# Maximum concurrent HTTP connections
+HTTP_MAX_CONNECTIONS=1024
+
 # Log level: 0=error 1=warn 2=info 3=debug
 # Applies to librtmp2's protocol lines too (prefixed "librtmp2:"). Every
 # closed RTMP connection logs its close reason at 2,
@@ -227,6 +230,11 @@ LOG_LEVEL=2
 
 # Log file path (empty = stderr only)
 LOG_FILE=
+
+# Client addresses in the log: full, 24 (100.100.100.0) or 16 (100.100.0.0).
+# PRIVACY_MODE=true sets 24 when LOG_IP is not set.
+# LOG_IP=full
+PRIVACY_MODE=false
 ```
 
 ---

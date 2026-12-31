@@ -259,20 +259,12 @@ fn client_ip(request: &Request, trusted_proxies: &[IpAddr]) -> IpAddr {
         return IpAddr::from([127, 0, 0, 1]);
     };
 
-    resolve_client_ip(
-        peer,
-        request.headers().get("X-Forwarded-For"),
-        trusted_proxies,
-    )
+    resolve_client_ip(peer, request.headers(), trusted_proxies)
 }
 
 /// Resolve the client IP for access logs / rate limits, honoring
 /// `X-Forwarded-For` only when the direct peer is a configured trusted proxy.
-pub fn resolve_client_ip(
-    peer: IpAddr,
-    x_forwarded_for: Option<&axum::http::HeaderValue>,
-    trusted_proxies: &[IpAddr],
-) -> IpAddr {
+pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpAddr]) -> IpAddr {
     // A dual-stack HTTP listener (`HTTP_BIND=[::]:…`) reports IPv4 peers as
     // IPv4-mapped IPv6 (`::ffff:a.b.c.d`). Compare and bucket them as plain
     // IPv4 so `HTTP_TRUSTED_PROXIES=127.0.0.1` still matches and one client
@@ -289,7 +281,11 @@ pub fn resolve_client_ip(
         // trusted proxy appends to, X-Real-IP is commonly just passed through
         // unmodified by proxies that don't set it themselves, which would let
         // a client pick an arbitrary rate-limit bucket by setting it directly.
-        if let Some(xff) = x_forwarded_for.and_then(|v| v.to_str().ok())
+        //
+        // A proxy may add its own X-Forwarded-For field instead of appending
+        // to the client's (HAProxy does), so only the last field counts.
+        let last_field = headers.get_all("X-Forwarded-For").iter().next_back();
+        if let Some(xff) = last_field.and_then(|v| v.to_str().ok())
             && let Some(rightmost) = xff.split(',').map(str::trim).rfind(|part| !part.is_empty())
         {
             match rightmost.parse::<IpAddr>() {
@@ -687,15 +683,16 @@ mod tests {
     fn ipv4_mapped_peer_matches_ipv4_trusted_proxy() {
         let proxy = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let mapped_peer: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
-        let xff = axum::http::HeaderValue::from_static("203.0.113.5");
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Forwarded-For", "203.0.113.5".parse().unwrap());
 
         assert_eq!(
-            resolve_client_ip(mapped_peer, Some(&xff), &[proxy]),
+            resolve_client_ip(mapped_peer, &headers, &[proxy]),
             IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5))
         );
         // Without a trusted proxy the mapped peer is reported as plain IPv4.
         assert_eq!(
-            resolve_client_ip(mapped_peer, Some(&xff), &[]),
+            resolve_client_ip(mapped_peer, &headers, &[]),
             IpAddr::V4(Ipv4Addr::LOCALHOST)
         );
     }
@@ -716,6 +713,18 @@ mod tests {
 
         let ip = client_ip(&request, &[proxy]);
         assert_eq!(ip, IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5)));
+    }
+
+    #[test]
+    fn trusted_proxy_may_send_its_own_xff_field() {
+        let proxy = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut headers = HeaderMap::new();
+        headers.append("X-Forwarded-For", "198.51.100.99".parse().unwrap());
+        headers.append("X-Forwarded-For", "203.0.113.5".parse().unwrap());
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy]),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5))
+        );
     }
 
     #[test]

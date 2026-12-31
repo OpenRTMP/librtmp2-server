@@ -217,12 +217,7 @@ fn http_peer(state: &AppState, addr: ClientAddr, headers: &HeaderMap) -> String 
     let Some(peer) = addr.0 else {
         return "unknown".to_string();
     };
-    rate_limit::resolve_client_ip(
-        peer,
-        headers.get("X-Forwarded-For"),
-        &state.config.http_trusted_proxies,
-    )
-    .to_string()
+    rate_limit::resolve_client_ip(peer, headers, &state.config.http_trusted_proxies).to_string()
 }
 
 /// Optional peer address for access logs. Missing in unit tests that use

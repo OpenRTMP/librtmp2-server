@@ -70,16 +70,19 @@ user (e.g. `chown 1000:1000` or an image-compatible UID).
 Configuration is read from `/etc/librtmp2-server/.env` (seeded from `.env.example`) and from process
 environment variables with the `LRTMP2_` prefix, which take precedence:
 
-| Variable                                                              | Default           | Purpose                                  |
-| --------------------------------------------------------------------- | ----------------- | ---------------------------------------- |
-| `LRTMP2_RTMP_BIND`                                                    | `0.0.0.0:1935`    | RTMP listener                            |
-| `LRTMP2_HTTP_BIND`                                                    | `0.0.0.0:8080`    | HTTP API listener                        |
-| `LRTMP2_DB`                                                           | `/data/server.db` | SQLite path                              |
-| `LRTMP2_API_TOKEN`                                                    | generated         | Fixed API token (first start only)       |
-| `LRTMP2_LOG_LEVEL`                                                    | `2`               | `0`=error … `3`=debug                    |
-| `LRTMP2_TLS_ENABLED` + `LRTMP2_TLS_CERT_FILE` / `LRTMP2_TLS_KEY_FILE` | `false`           | Adds RTMPS on 1936                       |
-| `LRTMP2_HTTP_TRUSTED_PROXIES`                                         | empty             | Proxies allowed to set `X-Forwarded-For` |
-| `LRTMP2_CLUSTER_*`                                                    | off               | Optional HA cluster (ports 1940/1941)    |
+| Variable                                                              | Default           | Purpose                                                                             |
+| --------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------- |
+| `LRTMP2_RTMP_BIND`                                                    | `0.0.0.0:1935`    | RTMP listener                                                                       |
+| `LRTMP2_HTTP_BIND`                                                    | `0.0.0.0:8080`    | HTTP API listener                                                                   |
+| `LRTMP2_DB`                                                           | `/data/server.db` | SQLite path                                                                         |
+| `LRTMP2_API_TOKEN`                                                    | generated         | Fixed API token (first start only)                                                  |
+| `LRTMP2_LOG_LEVEL`                                                    | `2`               | `0`=error … `3`=debug                                                               |
+| `LRTMP2_LOG_IP`                                                       | `full`            | Client addresses in the log: `full`, `24` (`100.100.100.0`) or `16` (`100.100.0.0`) |
+| `LRTMP2_PRIVACY_MODE`                                                 | `false`           | `true` sets `24` when `LRTMP2_LOG_IP` is not set                                    |
+| `LRTMP2_HTTP_MAX_CONNECTIONS`                                         | `1024`            | Concurrent HTTP connections                                                         |
+| `LRTMP2_TLS_ENABLED` + `LRTMP2_TLS_CERT_FILE` / `LRTMP2_TLS_KEY_FILE` | `false`           | Adds RTMPS on 1936                                                                  |
+| `LRTMP2_HTTP_TRUSTED_PROXIES`                                         | empty             | Proxies allowed to set `X-Forwarded-For`                                            |
+| `LRTMP2_CLUSTER_*`                                                    | off               | Optional HA cluster (ports 1940/1941)                                               |
 
 Media outputs are opt-in and documented in the repository:
 
