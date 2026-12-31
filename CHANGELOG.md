@@ -29,6 +29,9 @@ begin at `1.0.0`.
   clusters of 5 and 10 servers.
 
 ### Fixed
+- The first media of a publisher is no longer lost when it arrives right
+  after `NetStream.Publish.Start`. Without its codec headers, viewers got no
+  picture until the encoder sent them again.
 - Cluster without TLS: a node learns the addresses of members that joined
   after it. Before, it sent them no heartbeats and could not deliver their
   streams, and with five or more nodes the last one could count itself as
