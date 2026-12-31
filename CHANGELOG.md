@@ -25,6 +25,8 @@ project stays on `0.x`; semantic-versioning guarantees only begin at `1.0.0`.
   seconds.
 - The log file is created readable for its owner and group only. An existing file keeps its
   permissions.
+- Dependency bump: `librtmp2` 0.17.7 -> 0.17.8. That release counts completed payloads towards the
+  reassembly limit for as long as `chunk_read` holds them.
 - Release version `0.10.0` → `0.11.0`.
 - Dependency updates: `bitflags` 2.13.4, `syn` 3.0.14, `thiserror` 2.0.28, `uuid` 1.30.1 and
   `wasm-bindgen` 0.2.132 (`js-sys`/`web-sys` 0.3.109).
