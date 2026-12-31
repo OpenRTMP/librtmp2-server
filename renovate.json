@@ -77,6 +77,20 @@
       "versioningTemplate": "rust-release-channel",
       "depNameTemplate": "rust",
       "depTypeTemplate": "toolchain"
+    },
+    {
+      "customType": "regex",
+      "description": "Pinned rumdl binary version in the Markdown workflow",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/format-markdown\\.yml$/"
+      ],
+      "matchStrings": [
+        "version:\\s*\"(?<currentValue>[^\"]+)\"\\s*# renovate: rumdl"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rvben/rumdl",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -131,6 +145,14 @@
         "openraft-rt-tokio"
       ],
       "groupName": "OpenRaft crates"
+    },
+    {
+      "description": "Keep the rumdl installer action and native binary version together",
+      "matchPackageNames": [
+        "rvben/rumdl"
+      ],
+      "groupName": "rumdl",
+      "automerge": false
     }
   ]
 }
