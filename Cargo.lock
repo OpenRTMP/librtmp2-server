@@ -1249,9 +1249,9 @@ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "librtmp2"
-version = "0.17.7"
+version = "0.17.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "092d84c08eb3d6c752e8dd9d1232cbadbcdbab1f253c849c2c7f3e8af07f680a"
+checksum = "bf62522c2689934877d13590cd3be6f2e2a012fb9ac9f9f7fd2666b39f1e95d7"
 dependencies = [
  "cc",
  "libc",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "librtmp2-server"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "axum",
  "bytes",
