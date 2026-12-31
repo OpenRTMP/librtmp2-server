@@ -98,20 +98,24 @@ fn shorten_ips(msg: &str, display: IpDisplay) -> Cow<'_, str> {
 
 /// `token` with its address shortened, or `None` if it holds no address.
 fn shorten_token(token: &str, display: IpDisplay) -> Option<String> {
-    if let Ok(ip) = token.parse::<IpAddr>() {
+    // Punctuation that belongs to the sentence: "from 203.0.113.7: closed".
+    // An address itself ends in at most two such characters ("2001:db8::").
+    let bare = token.trim_end_matches(['.', ':']).len();
+    (bare..=token.len().min(bare + 2)).rev().find_map(|end| {
+        let (address, punctuation) = token.split_at(end);
+        let shortened = shorten_address(address, display)?;
+        Some(format!("{shortened}{punctuation}"))
+    })
+}
+
+/// `address` (an IP address, or IPv4 with a port) shortened.
+fn shorten_address(address: &str, display: IpDisplay) -> Option<String> {
+    if let Ok(ip) = address.parse::<IpAddr>() {
         return Some(display.shorten(ip).to_string());
     }
-    if let Ok(addr) = token.parse::<SocketAddrV4>() {
-        let ip = display.shorten((*addr.ip()).into());
-        return Some(format!("{ip}:{}", addr.port()));
-    }
-    // Punctuation that belongs to the sentence: "from 203.0.113.7: closed".
-    let last = token
-        .chars()
-        .next_back()
-        .filter(|c| matches!(c, '.' | ':'))?;
-    let inner = shorten_token(&token[..token.len() - 1], display)?;
-    Some(format!("{inner}{last}"))
+    let addr = address.parse::<SocketAddrV4>().ok()?;
+    let ip = display.shorten((*addr.ip()).into());
+    Some(format!("{ip}:{}", addr.port()))
 }
 
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Info as u8);
@@ -474,6 +478,20 @@ mod tests {
         ] {
             assert_eq!(shorten_ips(line, IpDisplay::Net16), line);
         }
+    }
+
+    #[test]
+    fn punctuation_after_an_address_is_kept_in_any_length() {
+        assert_eq!(
+            shorten_ips("2001:db8:1:::", IpDisplay::Net16),
+            "2001:db8:::"
+        );
+        let dots = ".".repeat(200_000);
+        assert_eq!(shorten_ips(&dots, IpDisplay::Net16), dots);
+        assert_eq!(
+            shorten_ips(&format!("100.100.100.6{dots}"), IpDisplay::Net16),
+            format!("100.100.0.0{dots}")
+        );
     }
 
     #[test]
