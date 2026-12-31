@@ -78,7 +78,7 @@ environment variables with the `LRTMP2_` prefix, which take precedence:
 | `LRTMP2_API_TOKEN`                                                    | generated         | Fixed API token (first start only)                                                  |
 | `LRTMP2_LOG_LEVEL`                                                    | `2`               | `0`=error … `3`=debug                                                               |
 | `LRTMP2_LOG_IP`                                                       | `full`            | Client addresses in the log: `full`, `24` (`100.100.100.0`) or `16` (`100.100.0.0`) |
-| `LRTMP2_PRIVACY_MODE`                                                 | `false`           | `true` sets `LRTMP2_LOG_IP=24`                                                      |
+| `LRTMP2_PRIVACY_MODE`                                                 | `false`           | `true` sets `24` when `LRTMP2_LOG_IP` is not set                                    |
 | `LRTMP2_HTTP_MAX_CONNECTIONS`                                         | `1024`            | Concurrent HTTP connections                                                         |
 | `LRTMP2_TLS_ENABLED` + `LRTMP2_TLS_CERT_FILE` / `LRTMP2_TLS_KEY_FILE` | `false`           | Adds RTMPS on 1936                                                                  |
 | `LRTMP2_HTTP_TRUSTED_PROXIES`                                         | empty             | Proxies allowed to set `X-Forwarded-For`                                            |

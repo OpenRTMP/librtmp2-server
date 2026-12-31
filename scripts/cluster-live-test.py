@@ -45,6 +45,8 @@ TOKEN = "cluster-live-test-token-0123456789abcdef"
 SECRET = "cluster-live-test-secret-0123456789abcdef"
 SOURCE_SECONDS = 300
 GOP_SECONDS = 1
+# Video at 30 frames per second, AAC with 1024 samples per packet.
+PACKETS_PER_SECOND = (30, 44100 / 1024)
 # What a viewer on another node may miss when its stream moves to a new node.
 TAKEOVER_GAP_SECONDS = 2
 VIEWERS_PER_KEY = 5
@@ -460,8 +462,9 @@ class Test:
         first = next(iter(ends.values()))
         if any(end != first for end in ends.values()):
             raise Failure(f"the viewers ended at different packets: {ends}")
-        if first[0] < (elapsed - 3) * 30:
-            raise Failure(f"the stream ended at packet {first[0]} after {elapsed:.0f} s")
+        for kind, rate, end in zip(("video", "audio"), PACKETS_PER_SECOND, first):
+            if end < (elapsed - 3) * rate:
+                raise Failure(f"the {kind} ended at packet {end} after {elapsed:.0f} s")
 
     def check_main(self):
         if not self.main.running():
@@ -481,13 +484,9 @@ class Test:
         cluster.wait_same_state(self.streams)
 
         # Node 2 stays up and takes in the main stream.
-        main_source, other_source = self.sources
-        self.main = self.publish(cluster[2], "main", main_source, "main")
-        self.main_viewers = [self.watch(n, "main", f"main-node{n.id}") for n in cluster.nodes]
-        self.wait_receiving(self.main_viewers, main_source)
-        log("every node serves the main stream")
+        self.start_main(cluster[2])
 
-        self.crash(cluster[self.count], other_source)
+        self.crash(cluster[self.count], self.sources[1])
         self.check_main()
         self.leave(cluster[self.count - 1])
         self.check_main()
@@ -497,6 +496,16 @@ class Test:
         log("end of the main stream")
         self.finish(self.main, self.main_viewers)
         cluster.wait_same_state(self.streams)
+
+    def start_main(self, node):
+        source = self.sources[0]
+        self.main_node = node
+        self.main = self.publish(node, "main", source, f"main-node{node.id}")
+        self.main_viewers = [
+            self.watch(n, "main", f"main-from{node.id}-node{n.id}") for n in self.cluster.up()
+        ]
+        self.wait_receiving(self.main_viewers, source)
+        log("every node serves the main stream")
 
     def drop_viewers(self, node):
         """The viewers of a node that is gone; what they got must be complete."""
@@ -536,18 +545,22 @@ class Test:
 
     def verify_until_takeover(self, viewer, source):
         """A viewer stays connected and sees the encoder start again."""
-        packets = read_packets(viewer.path)[0][1:]
-        got = [source.index[0].get(md5) for md5 in packets]
-        restarts = 0
-        for a, b in zip(got, got[1:]):
-            if b == a + 1:
-                continue
-            restarts += 1
-            if b > TAKEOVER_GAP_SECONDS * 30 or restarts > 1:
-                raise Failure(f"{viewer.name}: video packet {b} follows {a}")
-        if restarts != 1:
-            raise Failure(f"{viewer.name} did not get the stream from its new node")
-        log(f"{viewer.name}: {len(got)} video packets, went on with the new node")
+        video, audio = read_packets(viewer.path)
+        # The first video packet is the keyframe the server kept.
+        for track, kind, packets in ((0, "video", video[1:]), (1, "audio", audio)):
+            got = [source.index[track].get(md5) for md5 in packets]
+            if None in got:
+                raise Failure(f"{viewer.name}: {got.count(None)} changed {kind} packets")
+            restarts = 0
+            for a, b in zip(got, got[1:]):
+                if b == a + 1:
+                    continue
+                restarts += 1
+                if b > TAKEOVER_GAP_SECONDS * PACKETS_PER_SECOND[track] or restarts > 1:
+                    raise Failure(f"{viewer.name}: {kind} packet {b} follows {a}")
+            if restarts != 1:
+                raise Failure(f"{viewer.name} did not get the {kind} from its new node")
+        log(f"{viewer.name}: {len(video) + len(audio)} packets, went on with the new node")
 
     def leave(self, node):
         log(f"-- node {node.id} leaves")
@@ -566,15 +579,16 @@ class Test:
 
     def lose_leader(self):
         leader = self.cluster.leader()
-        if leader.id == 2:
-            log("node 2 leads and takes in the main stream; skipping the loss of the leader")
-            return
+        if leader is self.main_node:
+            log(f"node {leader.id} leads and takes in the main stream, which moves away first")
+            self.finish(self.main, self.main_viewers)
+            self.start_main(next(n for n in self.cluster.up() if n is not leader))
         log(f"-- node {leader.id} leads and crashes")
         leader.kill()
         self.drop_viewers(leader)
         new = self.cluster.leader()
         log(f"node {new.id} leads now")
-        self.create_stream(self.cluster[2], "while-away-leader")
+        self.create_stream(new, "while-away-leader")
         self.check_main()
 
         log(f"node {leader.id} restarts")
