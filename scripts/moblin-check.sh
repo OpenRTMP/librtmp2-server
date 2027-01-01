@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # moblin-check.sh - Moblin in an iOS simulator streams to this server.
 #

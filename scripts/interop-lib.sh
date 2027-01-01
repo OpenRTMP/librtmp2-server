@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # interop-lib.sh - shared helpers for the RTMP/RTMPS interop matrix.
 #

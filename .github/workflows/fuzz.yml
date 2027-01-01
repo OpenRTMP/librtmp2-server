@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # Fuzzing of the parsers in fuzz/: cluster media and control frames and the
 # configuration file. Short on pull requests, longer once a week.

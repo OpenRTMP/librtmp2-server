@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 """A cluster of real servers that loses nodes while people stream and watch.
 
 Usage: cluster-live-test.py <nodes> [server-binary] [artifact-dir]

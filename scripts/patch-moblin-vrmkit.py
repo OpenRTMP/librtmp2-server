@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 """Patch the VRMKit checkout Moblin resolves so it builds with a newer Swift.
 
 Two upstream problems, both in VRMKit at the revision Moblin pins:

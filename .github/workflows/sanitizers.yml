@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # The unit tests under AddressSanitizer (memory errors, also in the bundled C
 # code of SQLite) and ThreadSanitizer (data races).
