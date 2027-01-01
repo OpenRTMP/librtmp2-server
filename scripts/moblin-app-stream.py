@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 """Drive Moblin on an iOS simulator through Appium.
 
 Moblin documents a settings import through its URL scheme,

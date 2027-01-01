@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # media-outputs-check.sh - recording, HLS, push relay and exec hooks with a
 # real publisher and a real FFmpeg (docs/media-outputs.md).

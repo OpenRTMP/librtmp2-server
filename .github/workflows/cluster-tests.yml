@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 #
 # Clusters of 5 and 10 real servers under running streams: a node crashes, one
 # leaves and joins again, the leader fails. Every viewer must receive every

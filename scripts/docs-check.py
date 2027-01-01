@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 """Documentation claims that can be checked against the source.
 
 - every HTTP route in the tables of README.md and docs/ exists in the router,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-# SPDX-FileCopyrightText: 2026 Alexander Wagner
+# SPDX-FileCopyrightText: 2027 Alexander Wagner
 """RTMP protocol conformance checks against a running server.
 
 A small RTMP client on a raw socket, independent of librtmp2, so a mistake in
