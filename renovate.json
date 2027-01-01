@@ -95,6 +95,20 @@
   ],
   "packageRules": [
     {
+      "description": "Skip the Rust nightly known to fail compiling asn1-rs 0.7.2 in fuzz and sanitizer CI",
+      "matchDatasources": [
+        "rust-version"
+      ],
+      "matchPackageNames": [
+        "rust"
+      ],
+      "matchFileNames": [
+        ".github/workflows/fuzz.yml",
+        ".github/workflows/sanitizers.yml"
+      ],
+      "allowedVersions": "!/^nightly-2026-12-29$/"
+    },
+    {
       "description": "Major updates: 7-day cooldown, never automerge",
       "matchUpdateTypes": [
         "major"

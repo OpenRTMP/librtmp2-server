@@ -36,8 +36,8 @@ jobs:
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
-          # Pinned to the last nightly that compiles asn1-rs 0.7.2;
-          # nightly-2026-12-28 fails on asn1-rs oid.rs type inference.
+          # Last verified compatible nightly for asn1-rs 0.7.2.
+          # nightly-2026-12-29 fails with E0308 in asn1-rs oid.rs.
           toolchain: nightly-2026-12-28
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
