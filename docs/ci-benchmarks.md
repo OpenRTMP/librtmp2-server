@@ -2,14 +2,15 @@
 
 `.github/workflows/benchmarks.yml` runs the HTTP API microbenchmarks and the cross-server sweep
 (`scripts/run_rtmp_benchmarks.sh`: librtmp2-server against nginx-rtmp, MediaMTX, SRS and LiveForge,
-same client, same ffmpeg source) on a GitHub-hosted runner and compares every run with the last
-release and the last `main` run.
+same client, same ffmpeg source) on a GitHub-hosted runner. It also builds the previous release and
+measures it in the same job, so the comparison between versions does not depend on which CPU the
+runner has.
 
 | Trigger                                                                      | What happens                                                                                                                                                                                                                                                                                               | Published?                                             |
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
 | Merge to `main`                                                              | Microbenchmarks + sweep run, the _CI benchmarks_ block in [`BENCHMARKS.md`](../BENCHMARKS.md) is rewritten (a `docs(bench)` commit by `github-actions[bot]`), the run is stored as `bench/latest.json` in the same commit                                                                                  | yes — `BENCHMARKS.md` + website "next release" preview |
 | Release                                                                      | `release.yml` calls the workflow in its own job after the GitHub Release exists, so the Docker image never waits for it. Results are attached to the release as `bench-results-<tag>.json` and `BENCHMARKS-<tag>.md`, appended to the release notes, and recorded as `bench/releases/<tag>.json` on `main` | yes — on the release                                   |
-| _Actions → Benchmarks → Run workflow_                                        | Runs and shows the comparison in the **job summary** (and log). Nothing is committed, uploaded to a release, or recorded under `bench/`. Inputs: skip the sweep, pick servers, pick viewer counts                                                                                                          | no                                                     |
+| _Actions → Benchmarks → Run workflow_                                        | Runs and shows the comparison in the **job summary** (and log). Nothing is committed, uploaded to a release, or recorded under `bench/`. Inputs: skip the sweep, pick servers and viewer counts, pick the version to compare with (`compare_with`) and the number of rounds (`ab_rounds`)                                                                                                          | no                                                     |
 | _Actions → Benchmarks → Run workflow_ with **`release_tag`** (e.g. `v0.6.5`) | Re-measures a published release: builds the tag, runs the full sweep, replaces the benchmark asset and block of the GitHub Release and `bench/releases/<tag>.json` (only if every server has results; otherwise the run fails and nothing is replaced). Use it when a release was measured incompletely    | yes — release notes + website                          |
 | Pull request                                                                 | Microbenchmarks only, same as a manual run                                                                                                                                                                                                                                                                 | no                                                     |
 
@@ -29,10 +30,17 @@ release and the last `main` run.
 
 - 🟢 better, 🔴 worse, ⚪ within the noise band. Latency/CPU/memory: lower is better; handshakes per
   second and frames per viewer: higher is better.
-- The noise band is 5 % when both runs used the same CPU model, vCPU count, rustc and runner image,
-  10 % when the toolchain or image changed, and 25 % when the hardware differs (the sweep uses at
-  least 10 %, because it runs once without repetitions), plus the Criterion confidence intervals for
-  the microbenchmarks.
+- **librtmp2-server vs the previous release:** both versions run alternately in the same job, by
+  default five rounds each with a fresh server every time
+  ([`scripts/bench_ab.sh`](../scripts/bench_ab.sh)). The table shows the medians. A change is marked
+  🟢 or 🔴 if it is over 5 % and an exact rank-sum test gives p < 0.05, which takes at least four
+  rounds. With this many metrics, one of them can still cross that line by chance; run the workflow
+  again before acting on a single value.
+- **Microbenchmarks:** the noise band is 10 %, because identical code differs by up to 8 % between two
+  passes of one job, plus the Criterion confidence intervals. Runs on different hardware are not
+  compared.
+- If the previous release could not be measured in the job, its recorded results are used under the
+  same rules.
 - A _Comparable_ line above the tables states which case applies, and the header lists CPU model,
   vCPUs, RAM, kernel, rustc and runner image of the run. A GitHub-hosted runner is a shared VM:
   compare servers **within** a run, and look for consistent changes across runs rather than single
@@ -84,7 +92,8 @@ release snapshots.
 
 [`scripts/bench_report.py`](../scripts/bench_report.py) collects Criterion output, fetches the
 baselines, renders the Markdown and splices it into `BENCHMARKS.md` / the release notes;
-[`scripts/bench_sweep.py`](../scripts/bench_sweep.py) parses the sweep log. Both use only the Python
+[`scripts/bench_sweep.py`](../scripts/bench_sweep.py) parses the sweep log and the alternating
+rounds. Both use only the Python
 standard library.
 
 ## Notes
@@ -96,5 +105,6 @@ standard library.
 - Pushing the `BENCHMARKS.md` and `bench/` updates to `main` needs `contents: write` and a `main`
   that accepts pushes from `github-actions[bot]`. If branch protection blocks it, the job prints a
   warning and the numbers are still in the job summary and, if the push worked, in `bench/`.
-- A sweep takes a while (five servers, three load steps each); a new merge to `main` cancels a
+- A sweep takes a while (five servers, three load steps each, then the rounds against the previous
+  release: about 45 minutes in total); a new merge to `main` cancels a
   still-running sweep of the previous merge.

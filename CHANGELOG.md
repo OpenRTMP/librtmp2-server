@@ -11,6 +11,12 @@ project stays on `0.x`; semantic-versioning guarantees only begin at `1.0.0`.
 
 ## [Unreleased]
 
+### Changed
+
+- CI only: benchmark runs also build the previous release and measure it alternately with the new
+  version on the same machine. Release notes and `BENCHMARKS.md` compare versions with these values
+  and no longer with a run on a different CPU.
+
 ## [0.11.0] — 2026-12-31
 
 ### Added

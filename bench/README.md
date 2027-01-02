@@ -13,8 +13,9 @@ rerunning or citing the numbers; the full tables and the reading rules live in
 | `releases/<tag>.json` | One file per release, normally written once. Only a `release_tag` re-measurement replaces it.         |
 
 `schema: 1` fields: `repo`, `kind` (`main` / `release` / ...), `version`, `tag`, `commit`, `date`,
-`run_url`, `deps` (librtmp2 version the server was built on), `environment`, `suites` (Criterion
-microbenchmarks), `sweep` (cross-server).
+`run_url`, `run_attempt`, `deps` (librtmp2 version the server was built on), `environment`,
+`suites` (Criterion microbenchmarks), `sweep` (cross-server), `ab` (this version and the previous
+release, measured alternately on the same machine).
 
 ```text
 handshake, play_handshake : {server: [handshakes/s, avg, p50, p95, p99]}   ms unless stated
@@ -22,6 +23,7 @@ join                      : {viewers: {server: [avg ms, p95 ms, frames/viewer]}}
 load                      : {viewers: {server: [join avg ms, join p95 ms, frames/viewer, CPU %, peak RSS MiB]}}
 versions                  : {server: {version, detail, language}}          <- the pinned peer versions
 params                    : {"load viewers", publisher}                    <- the load parameters used
+ab                        : {base, rounds, metrics: {name: {lower_is_better, base: [...], head: [...]}}}
 ```
 
 `environment` carries `cpu`, `vcpus`, `ram_gib`, `kernel`, `rustc`, `runner` and `shared_vm`. Those
@@ -79,9 +81,9 @@ writes the `sweep` key into `results.json` and refuses to write an incomplete sw
 
 ## Before you compare
 
-- **Within one run, not across runs.** A GitHub-hosted runner is a shared VM. The published
-  comparison band is 5 % (same CPU, vCPUs, rustc and runner image), 10 % (toolchain or image
-  changed) and 25 % (different hardware).
+- **Within one run, not across runs.** A GitHub-hosted runner is a shared VM, and
+  the CPU model changes between runs. The comparison rules are in
+  [`docs/ci-benchmarks.md`](../docs/ci-benchmarks.md#reading-the-comparison).
 - **One run, no repetitions.** Treat single-digit differences as noise.
 - **The client shares the host.** `bench_relay` runs one thread per viewer on the same machine as
   the server under test, and all viewers share one link. Server CPU/RSS are measured in a window
