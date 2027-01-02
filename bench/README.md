@@ -13,9 +13,9 @@ rerunning or citing the numbers; the full tables and the reading rules live in
 | `releases/<tag>.json` | One file per release, normally written once. Only a `release_tag` re-measurement replaces it.         |
 
 `schema: 1` fields: `repo`, `kind` (`main` / `release` / ...), `version`, `tag`, `commit`, `date`,
-`run_url`, `deps` (librtmp2 version the server was built on), `environment`, `suites` (Criterion
-microbenchmarks), `sweep` (cross-server), `ab` (this version and the previous release, measured
-alternately on the same machine).
+`run_url`, `run_attempt`, `deps` (librtmp2 version the server was built on), `environment`,
+`suites` (Criterion microbenchmarks), `sweep` (cross-server), `ab` (this version and the previous
+release, measured alternately on the same machine).
 
 ```text
 handshake, play_handshake : {server: [handshakes/s, avg, p50, p95, p99]}   ms unless stated

@@ -155,9 +155,6 @@ def env_line(env: dict) -> str:
 def comparability(cur: dict, base: dict) -> tuple[str, float, str]:
     """(level, noise floor, explanation) for comparing two runs' environments."""
     a, b = cur["environment"], base["environment"]
-    if cur.get("run_url") and cur["run_url"] == base.get("run_url"):
-        # Identical code still differed by up to 8 % between two passes of one job.
-        return ("good", 0.10, "measured in the same job on the same machine")
     if a["cpu"] != b["cpu"] or a["vcpus"] != b["vcpus"]:
         return (
             "low",
@@ -165,6 +162,10 @@ def comparability(cur: dict, base: dict) -> tuple[str, float, str]:
             f"different hardware ({b['cpu']}, {b['vcpus']} vCPUs vs {a['cpu']}, "
             f"{a['vcpus']} vCPUs), so no differences are shown",
         )
+    # A re-run keeps the run URL but may get another machine.
+    if cur.get("run_url") and all(cur.get(k) == base.get(k) for k in ("run_url", "run_attempt")):
+        # Identical code still differed by up to 8 % between two passes of one job.
+        return ("good", 0.10, "measured in the same job on the same machine")
     drift = [
         name
         for name, key in (("rustc", "rustc"), ("kernel", "kernel"), ("runner image", "runner"))
@@ -250,6 +251,7 @@ def cmd_collect(args: argparse.Namespace) -> None:
         "commit": _run("git", "rev-parse", "HEAD") or os.environ.get("GITHUB_SHA", ""),
         "date": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "run_url": f"{server}/{repo}/actions/runs/{run_id}" if run_id else None,
+        "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "deps": {},
         "environment": environment(),
         "suites": suites,
