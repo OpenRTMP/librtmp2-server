@@ -24,11 +24,12 @@ release snapshots:
 from __future__ import annotations
 
 import argparse
-import itertools
 import json
+import math
 import re
 import statistics
 import sys
+from collections import Counter
 from pathlib import Path
 
 # Section labels used by run_rtmp_benchmarks.sh -> website server keys.
@@ -366,6 +367,12 @@ def _baseline_md(cur: dict, bases: list, sweep: dict) -> list[str]:
     ours = metrics(sweep)
     if not ours or not bases:
         return []
+    # A release measured in this job has HTTP API results only; its sweep comes
+    # from the recorded run, with that run's environment.
+    bases = [(label, b if b.get("sweep") else b.get("recorded", b)) for label, b in bases]
+    bases = [(label, b) for label, b in bases if comparability(cur, b)[0] != "low"]
+    if not bases:
+        return []
     floors = [max(comparability(cur, b)[1], 0.10) for _, b in bases]
     cols = "".join(f" {label} |" for label, _ in bases)
     lines = [
@@ -389,13 +396,19 @@ def _p_value(a: list[float], b: list[float]) -> float:
     clear if both builds perform the same? Four values per side are the fewest
     that can get below 0.05."""
     pool = sorted(a + b)
-    # Tied values share the mean of their ranks.
-    rank = {v: pool.index(v) + (pool.count(v) + 1) / 2 for v in pool}
-    ranks = [rank[v] for v in a + b]
-    expected = len(a) * (len(pool) + 1) / 2
-    seen = abs(sum(ranks[: len(a)]) - expected)
-    sums = [abs(sum(c) - expected) for c in itertools.combinations(ranks, len(a))]
-    return sum(s >= seen - 1e-9 for s in sums) / len(sums)
+    # Doubled ranks stay whole numbers when tied values share the mean rank.
+    rank = {v: 2 * pool.index(v) + pool.count(v) + 1 for v in pool}
+    # ways[k][s]: number of ways to pick k values whose ranks add up to s.
+    ways: list[Counter] = [Counter() for _ in range(len(a) + 1)]
+    ways[0][0] = 1
+    for v in pool:
+        for k in range(len(a), 0, -1):
+            for total, n in ways[k - 1].items():
+                ways[k][total + rank[v]] += n
+    expected = len(a) * (len(pool) + 1)
+    seen = abs(sum(rank[v] for v in a) - expected)
+    extreme = sum(n for total, n in ways[-1].items() if abs(total - expected) >= seen)
+    return extreme / math.comb(len(pool), len(a))
 
 
 def _ab_md(cur: dict) -> list[str]:

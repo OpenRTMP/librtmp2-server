@@ -372,7 +372,13 @@ jobs:
       - name: Compare with the release measured on this machine
         if: steps.base_bench.outcome == 'success'
         run: |
-          cp "$RUNNER_TEMP/base/results.json" baselines/release.json
+          # Only the HTTP API was measured above. Keep the recorded run of the
+          # same release for the sweep, in case the alternating rounds fail.
+          [ -f baselines/release.json ] || echo '{}' > baselines/release.json
+          jq -s '.[1] as $old | .[0]
+            | if $old.tag == .tag then . + {recorded: $old} else . end
+          ' "$RUNNER_TEMP/base/results.json" baselines/release.json > baselines/merged.json
+          mv baselines/merged.json baselines/release.json
 
       - name: Compare
         run: |

@@ -18,6 +18,11 @@ rounds="${3:?rounds}"
 logs="${4:?log directory}"
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || { echo "error: rounds must be a positive number" >&2; exit 2; }
 mkdir -p "$logs"
+# `bench_sweep.py ab` reads every log in there, also those of an earlier run.
+if compgen -G "$logs/*-base.log" >/dev/null || compgen -G "$logs/*-head.log" >/dev/null; then
+  echo "error: $logs already holds round logs" >&2
+  exit 2
+fi
 
 failed=0
 for ((round = 1; round <= rounds; round++)); do
