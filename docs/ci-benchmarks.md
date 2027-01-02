@@ -36,11 +36,11 @@ runner has.
   🟢 or 🔴 if it is over 5 % and an exact rank-sum test gives p < 0.05, which takes at least four
   rounds. With this many metrics, one of them can still cross that line by chance; run the workflow
   again before acting on a single value.
-- **Microbenchmarks:** the noise band is 5 % in the same job or when both runs used the same CPU
-  model, vCPU count, rustc and runner image, and 10 % when the toolchain or image changed, plus the
-  Criterion confidence intervals. Runs on different hardware are not compared.
+- **Microbenchmarks:** the noise band is 10 %, because identical code differs by up to 8 % between two
+  passes of one job, plus the Criterion confidence intervals. Runs on different hardware are not
+  compared.
 - If the previous release could not be measured in the job, its recorded results are used under the
-  same rules, with at least 10 % for the sweep.
+  same rules.
 - A _Comparable_ line above the tables states which case applies, and the header lists CPU model,
   vCPUs, RAM, kernel, rustc and runner image of the run. A GitHub-hosted runner is a shared VM:
   compare servers **within** a run, and look for consistent changes across runs rather than single

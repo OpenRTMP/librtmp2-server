@@ -156,7 +156,8 @@ def comparability(cur: dict, base: dict) -> tuple[str, float, str]:
     """(level, noise floor, explanation) for comparing two runs' environments."""
     a, b = cur["environment"], base["environment"]
     if cur.get("run_url") and cur["run_url"] == base.get("run_url"):
-        return ("good", 0.05, "measured in the same job on the same machine")
+        # Identical code still differed by up to 8 % between two passes of one job.
+        return ("good", 0.10, "measured in the same job on the same machine")
     if a["cpu"] != b["cpu"] or a["vcpus"] != b["vcpus"]:
         return (
             "low",
@@ -178,7 +179,7 @@ def comparability(cur: dict, base: dict) -> tuple[str, float, str]:
         )
     return (
         "good",
-        0.05,
+        0.10,
         "same CPU model, vCPU count, rustc and runner image; shared-VM noise of a few percent remains",
     )
 
@@ -448,9 +449,8 @@ def suite_tables_md(cur: dict, bases: list[tuple[str, dict]]) -> list[str]:
 
 def legend_md() -> list[str]:
     text = (
-        "🟢 faster · 🔴 slower · ⚪ within the noise band (5–10 % depending on how "
-        + "comparable the two environments are, plus both runs' Criterion confidence "
-        + "intervals). Lower time is better."
+        "🟢 faster · 🔴 slower · ⚪ within the noise band (10 % plus both runs' "
+        + "Criterion confidence intervals). Lower time is better."
     )
     return ["", text]
 
