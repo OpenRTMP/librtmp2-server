@@ -11,8 +11,9 @@
 # LIBRTMP2_DIR, LOAD_VIEWERS, PERF_STAT, ... are passed on to the sweep script.
 set -euo pipefail
 
-base="$(realpath "${1:?base binary}")"
-head="$(realpath "${2:?head binary}")"
+declare -A binary
+binary[base]="$(realpath "${1:?base binary}")"
+binary[head]="$(realpath "${2:?head binary}")"
 rounds="${3:?rounds}"
 logs="${4:?log directory}"
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || { echo "error: rounds must be a positive number" >&2; exit 2; }
@@ -26,7 +27,7 @@ for ((round = 1; round <= rounds; round++)); do
     echo "--- round $round of $rounds: $side"
     work="$(mktemp -d)"
     # A failed leg only costs its own rows; the others are still compared.
-    SERVER_BIN="${!side}" BENCH_SERVERS=lrtmp2-server \
+    SERVER_BIN="${binary[$side]}" BENCH_SERVERS=lrtmp2-server \
       "$(dirname "${BASH_SOURCE[0]}")/run_rtmp_benchmarks.sh" "$work" \
       >"$logs/$round-$side.log" 2>&1 || { failed=1; tail -n 20 "$logs/$round-$side.log"; }
     rm -rf "$work"
