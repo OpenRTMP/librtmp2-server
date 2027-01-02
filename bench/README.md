@@ -14,7 +14,8 @@ rerunning or citing the numbers; the full tables and the reading rules live in
 
 `schema: 1` fields: `repo`, `kind` (`main` / `release` / ...), `version`, `tag`, `commit`, `date`,
 `run_url`, `deps` (librtmp2 version the server was built on), `environment`, `suites` (Criterion
-microbenchmarks), `sweep` (cross-server).
+microbenchmarks), `sweep` (cross-server), `ab` (this version and the previous release, measured
+alternately on the same machine).
 
 ```text
 handshake, play_handshake : {server: [handshakes/s, avg, p50, p95, p99]}   ms unless stated
@@ -22,6 +23,7 @@ join                      : {viewers: {server: [avg ms, p95 ms, frames/viewer]}}
 load                      : {viewers: {server: [join avg ms, join p95 ms, frames/viewer, CPU %, peak RSS MiB]}}
 versions                  : {server: {version, detail, language}}          <- the pinned peer versions
 params                    : {"load viewers", publisher}                    <- the load parameters used
+ab                        : {base, rounds, metrics: {name: {lower_is_better, base: [...], head: [...]}}}
 ```
 
 `environment` carries `cpu`, `vcpus`, `ram_gib`, `kernel`, `rustc`, `runner` and `shared_vm`. Those

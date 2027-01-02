@@ -10,6 +10,8 @@ collect     Criterion output (crit-protocol, crit-relay, crit-http) -> results.j
             (with the hardware/software environment of the machine that ran it).
 baselines   Fetch the comparison baselines (last release, last `main` run)
             from `bench/` on `main` into baselines/.
+previous-release  Print the release to compare against, for the workflow to
+            measure it in the same job.
 compare     results.json (+ deltas against baselines/) -> comparison.md.
 splice      Replace a marker-delimited block in BENCHMARKS.md (`ci`) or in a
             GitHub release body, body.md (`release`) with generated Markdown.
@@ -153,12 +155,14 @@ def env_line(env: dict) -> str:
 def comparability(cur: dict, base: dict) -> tuple[str, float, str]:
     """(level, noise floor, explanation) for comparing two runs' environments."""
     a, b = cur["environment"], base["environment"]
+    if cur.get("run_url") and cur["run_url"] == base.get("run_url"):
+        return ("good", 0.05, "measured in the same job on the same machine")
     if a["cpu"] != b["cpu"] or a["vcpus"] != b["vcpus"]:
         return (
             "low",
             0.25,
             f"different hardware ({b['cpu']}, {b['vcpus']} vCPUs vs {a['cpu']}, "
-            f"{a['vcpus']} vCPUs): only large changes (> 25 %) mean anything",
+            f"{a['vcpus']} vCPUs), so no differences are shown",
         )
     drift = [
         name
@@ -314,6 +318,29 @@ def cmd_baselines(args: argparse.Namespace) -> None:
             print(f"baseline: last release {tags[-1]}")
 
 
+def cmd_previous_release(args: argparse.Namespace) -> None:
+    """Print the newest release below --tag, or without one the newest release
+    that is not the checked-out commit itself. Prints nothing if there is none."""
+    listing = subprocess.run(
+        ["git", "ls-remote", "--tags", "origin"], capture_output=True, text=True, encoding="utf-8", check=True
+    ).stdout
+    commits = {}
+    for line in listing.splitlines():
+        sha, _, ref = line.partition("\t")
+        # An annotated tag is listed twice; the ^{} line names its commit.
+        m = re.fullmatch(r"refs/tags/(v\d+\.\d+\.\d+)(\^\{\})?", ref)
+        if m and (m.group(2) or m.group(1) not in commits):
+            commits[m.group(1)] = sha
+    head = _run("git", "rev-parse", "HEAD")
+    tags = [
+        tag
+        for tag, sha in commits.items()
+        if (_version_key(tag) < _version_key(args.tag) if args.tag else sha != head)
+    ]
+    if tags:
+        print(max(tags, key=_version_key))
+
+
 # --------------------------------------------------------------------------
 # rendering
 # --------------------------------------------------------------------------
@@ -421,7 +448,7 @@ def suite_tables_md(cur: dict, bases: list[tuple[str, dict]]) -> list[str]:
 
 def legend_md() -> list[str]:
     text = (
-        "🟢 faster · 🔴 slower · ⚪ within the noise band (5–25 % depending on how "
+        "🟢 faster · 🔴 slower · ⚪ within the noise band (5–10 % depending on how "
         + "comparable the two environments are, plus both runs' Criterion confidence "
         + "intervals). Lower time is better."
     )
@@ -438,6 +465,8 @@ def render(cur: dict, release: dict | None, previous: dict | None, heading: str)
     lines += header_md(cur, bases)
     if not bases:
         lines += ["", "_No baseline yet (no release or previous `main` run has been recorded)._"]
+    # Numbers from another CPU model say nothing about the code.
+    bases = [(label, base) for label, base in bases if comparability(cur, base)[0] != "low"]
     lines += suite_tables_md(cur, bases)
     lines += legend_md()
     for extra in EXTRA_SECTIONS:
@@ -518,6 +547,10 @@ def main() -> int:
     p.add_argument("--exclude-tag", default="")
     p.add_argument("--skip-previous", action="store_true")
     p.set_defaults(fn=cmd_baselines)
+
+    p = sub.add_parser("previous-release", help="print the release tag to compare against")
+    p.add_argument("--tag", default="", help="the release being measured, if any")
+    p.set_defaults(fn=cmd_previous_release)
 
     p = sub.add_parser("compare", help="results.json + baselines/ -> comparison.md")
     p.add_argument("--mode", choices=["main", "release", "manual", "pr"], default="manual")

@@ -4,7 +4,10 @@
 `scripts/run_rtmp_benchmarks.sh` prints human-readable sections. This module
 
   * `merge`  parses sweep.log into the `sweep` key of results.json (written by
-             `bench_report.py collect`), and
+             `bench_report.py collect`),
+  * `ab`     parses the logs of scripts/bench_ab.sh (the previous release and
+             this build, measured alternately on one machine) into the `ab` key,
+             and
   * plugs the cross-server tables plus librtmp2-server's change against the
     last release / last `main` run into `bench_report.py compare`.
 
@@ -21,8 +24,10 @@ release snapshots:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
+import statistics
 import sys
 from pathlib import Path
 
@@ -236,6 +241,29 @@ def cmd_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+AB_LOGS = Path("ab-logs")  # written by scripts/bench_ab.sh: <round>-base.log, <round>-head.log
+
+
+def cmd_ab(args: argparse.Namespace) -> int:
+    from bench_report import RESULTS_FILE, write_file  # same directory
+
+    values: dict = {}
+    for side in ("base", "head"):
+        for log in sorted(AB_LOGS.glob(f"*-{side}.log")):
+            for name, (value, lower) in metrics(parse_log(log.read_text(errors="replace"))).items():
+                row = values.setdefault(name, {"lower_is_better": lower, "base": [], "head": []})
+                row[side].append(value)
+    if not values:
+        print(f"error: no results in {AB_LOGS}", file=sys.stderr)
+        return 1
+    results = json.loads(RESULTS_FILE.read_text())
+    rounds = min(max(len(row[side]) for row in values.values()) for side in ("base", "head"))
+    results["ab"] = {"base": args.base, "rounds": rounds, "metrics": values}
+    write_file(RESULTS_FILE, json.dumps(results, indent=1) + "\n")
+    print(f"ab: {len(values)} metrics against {args.base}")
+    return 0
+
+
 # --------------------------------------------------------------------------
 # rendering
 # --------------------------------------------------------------------------
@@ -356,6 +384,45 @@ def _baseline_md(cur: dict, bases: list, sweep: dict) -> list[str]:
     return lines + [""]
 
 
+def _p_value(a: list[float], b: list[float]) -> float:
+    """Exact two-sided rank-sum test: how likely is a difference at least this
+    clear if both builds perform the same? Four values per side are the fewest
+    that can get below 0.05."""
+    pool = sorted(a + b)
+    # Tied values share the mean of their ranks.
+    rank = {v: pool.index(v) + (pool.count(v) + 1) / 2 for v in pool}
+    ranks = [rank[v] for v in a + b]
+    expected = len(a) * (len(pool) + 1) / 2
+    seen = abs(sum(ranks[: len(a)]) - expected)
+    sums = [abs(sum(c) - expected) for c in itertools.combinations(ranks, len(a))]
+    return sum(s >= seen - 1e-9 for s in sums) / len(sums)
+
+
+def _ab_md(cur: dict) -> list[str]:
+    from bench_report import delta_cell  # same directory
+
+    ab = cur["ab"]
+    lines = [
+        f"##### librtmp2-server vs {ab['base']} on this machine",
+        "",
+        f"Both versions measured alternately in this job, {ab['rounds']} rounds each; the table shows "
+        + "medians. 🟢 better · 🔴 worse · ⚪ no reliable difference (under 5 %, or the rounds overlap too "
+        + "much: exact rank-sum test, p ≥ 0.05).",
+        "",
+        f"| Metric | {ab['base']} | Now | Change |",
+        "|---|---|---|---|",
+    ]
+    for name, sides in ab["metrics"].items():
+        base, head = sides["base"], sides["head"]
+        if not base or not head:
+            continue
+        old, new = statistics.median(base), statistics.median(head)
+        noise = 0.05 if _p_value(head, base) < 0.05 else float("inf")
+        cell = delta_cell(new, old, noise, sides["lower_is_better"])
+        lines.append(f"| {name} | {_num(old)} | {_num(new)} | {cell} |")
+    return lines + [""]
+
+
 def _handshake_md(sweep: dict) -> list[str]:
     hs, ph = sweep.get("handshake", {}), sweep.get("play_handshake", {})
     keys = [k for k in ORDER if k in hs or k in ph]
@@ -417,7 +484,8 @@ def render_sweep(cur: dict, bases: list) -> list[str]:
     sweep = cur.get("sweep")
     if not sweep:
         return []
-    return _intro_md(sweep) + _baseline_md(cur, bases, sweep) + _handshake_md(sweep) + _join_md(sweep) + _load_md(sweep)
+    versus = _ab_md(cur) if cur.get("ab") else _baseline_md(cur, bases, sweep)
+    return _intro_md(sweep) + versus + _handshake_md(sweep) + _join_md(sweep) + _load_md(sweep)
 
 
 def register(report_module) -> None:
@@ -431,6 +499,9 @@ def main() -> int:
     p.add_argument("--version", action="append", default=[], metavar="KEY=VERSION|DETAIL|LANGUAGE")
     p.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
     p.set_defaults(fn=cmd_merge)
+    p = sub.add_parser("ab")
+    p.add_argument("--base", required=True, help="version the base binary was built from")
+    p.set_defaults(fn=cmd_ab)
     args = ap.parse_args()
     return args.fn(args)
 

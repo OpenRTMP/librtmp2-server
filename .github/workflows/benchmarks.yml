@@ -14,8 +14,9 @@ name: Benchmarks
 #   workflow_dispatch  bench -> comparison in the job log only, nothing published
 #   pull_request       microbenchmarks only, log only
 #
-# Every run is compared against the last release and the last `main` run, with
-# a note on how comparable the machines were.
+# The runner's CPU model changes between runs, so every run also builds the
+# previous release and measures it on the same machine. The comparison with the
+# last `main` run is only shown when both ran on the same hardware.
 
 on:
   push:
@@ -38,6 +39,14 @@ on:
         description: Viewer counts of the load test
         type: string
         default: 500 1000 2000
+      compare_with:
+        description: "Tag, branch or commit to measure against on the same machine (empty: the previous release)"
+        type: string
+        default: ""
+      ab_rounds:
+        description: Alternating rounds per version (at least 4 to tell a difference from noise, 0 turns it off)
+        type: string
+        default: "5"
       release_tag:
         description: >-
           Re-measure an already published release (e.g. v0.6.5) and replace its
@@ -86,6 +95,7 @@ jobs:
       # silently skipped the sweep.
       RUN_SWEEP: ${{ (inputs.tag || inputs.release_tag) != '' || (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.sweep)) }}
       SWEEP_SERVERS: ${{ github.event_name == 'workflow_dispatch' && !inputs.release_tag && inputs.servers || 'lrtmp2-server nginx mediamtx srs liveforge' }}
+      AB_ROUNDS: ${{ github.event_name == 'workflow_dispatch' && inputs.ab_rounds || '5' }}
       LOAD_VIEWERS: ${{ github.event_name == 'workflow_dispatch' && inputs.load_viewers || '500 1000 2000' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,14 +103,15 @@ jobs:
           ref: ${{ (inputs.tag || inputs.release_tag) || github.sha }}
           persist-credentials: false
 
-      - name: Use the sweep script that matches this workflow (re-measurement)
+      - name: Use the benchmark scripts that match this workflow (re-measurement)
         if: env.TAG != ''
         run: |
-          # The competitor versions are pinned in this workflow, so the script
-          # that configures them must come from the same commit. The one in an
+          # The competitor versions are pinned in this workflow, so the scripts
+          # that configure them must come from the same commit. Those in an
           # older tag may not fit the current pins.
           git fetch --quiet --depth 1 origin "$GITHUB_SHA"
-          git checkout --quiet "$GITHUB_SHA" -- scripts/run_rtmp_benchmarks.sh
+          git checkout --quiet "$GITHUB_SHA" -- scripts/run_rtmp_benchmarks.sh \
+            scripts/bench_ab.sh scripts/bench_report.py scripts/bench_sweep.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -114,6 +125,34 @@ jobs:
           rm -rf target/criterion
           cargo bench --features test-support --bench http_api -- --sample-size 20 --noplot 2>&1 | tee bench-http-api.txt
           rm -rf crit-http && mv target/criterion crit-http
+
+      - name: Check out the version to compare with
+        id: base
+        continue-on-error: true
+        env:
+          COMPARE_WITH: ${{ github.event_name == 'workflow_dispatch' && inputs.compare_with || '' }}
+        run: |
+          ref="${COMPARE_WITH:-$(python3 scripts/bench_report.py previous-release --tag "$TAG")}"
+          if [ -z "$ref" ]; then
+            echo "::error::found no release to compare with"
+            exit 1
+          fi
+          git fetch --quiet --depth 1 origin -- "$ref"
+          git worktree add --detach "$RUNNER_TEMP/base" FETCH_HEAD
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Run its HTTP API benchmarks on this machine
+        id: base_bench
+        if: steps.base.outcome == 'success'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          cd "$RUNNER_TEMP/base"
+          cargo bench --features test-support --bench http_api -- --sample-size 20 --noplot
+          mv target/criterion crit-http
+          python3 "$GITHUB_WORKSPACE/scripts/bench_report.py" collect --suite http_api \
+            --repo OpenRTMP/librtmp2-server --kind release --tag "$BASE_REF"
 
       # ---- cross-server sweep ------------------------------------------------
       - name: Install sweep dependencies
@@ -261,6 +300,18 @@ jobs:
             BENCH_SERVERS="$SWEEP_SERVERS" LOAD_VIEWERS="$LOAD_VIEWERS" PERF_STAT=0 \
             scripts/run_rtmp_benchmarks.sh "$RUNNER_TEMP/sweep-work" 2>&1 | tee sweep.log
 
+      - name: Measure this version and the previous release alternately
+        id: ab
+        if: env.RUN_SWEEP == 'true' && env.AB_ROUNDS != '0' && steps.base.outcome == 'success'
+        continue-on-error: true
+        run: |
+          (cd "$RUNNER_TEMP/base" && cargo build --release --locked)
+          # Root for the same reason as above. The client is the same for both.
+          sudo -E env "PATH=$PATH" LIBRTMP2_DIR="$PWD/librtmp2-lib" \
+            LOAD_VIEWERS="$LOAD_VIEWERS" PERF_STAT=0 \
+            scripts/bench_ab.sh "$RUNNER_TEMP/base/target/release/librtmp2-server" \
+            target/release/librtmp2-server "$AB_ROUNDS" ab-logs
+
       # ---- results -------------------------------------------------------------
       - name: Collect results
         run: |
@@ -282,6 +333,14 @@ jobs:
             --version "nginx=nginx ${NGINX_REF#release-}|nginx-rtmp-module @ ${NGINX_RTMP_REF::7}|C" \
             --param "load viewers=$LOAD_VIEWERS" \
             --param "publisher=ffmpeg 1280x720@30 H.264 2.5 Mbps + AAC 128 kbps"
+
+      - name: Add the alternating rounds to the results
+        if: steps.ab.outcome == 'success' || steps.ab.outcome == 'failure'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          python3 scripts/bench_sweep.py ab --base "$BASE_REF"
 
       - name: Note whether the sweep is complete
         id: sweep_state
@@ -310,6 +369,11 @@ jobs:
         run: |
           python3 scripts/bench_report.py baselines --exclude-tag "$TAG"
 
+      - name: Compare with the release measured on this machine
+        if: steps.base_bench.outcome == 'success'
+        run: |
+          cp "$RUNNER_TEMP/base/results.json" baselines/release.json
+
       - name: Compare
         run: |
           python3 scripts/bench_report.py compare --mode "$KIND" \
@@ -325,6 +389,7 @@ jobs:
           path: |
             bench-*.txt
             sweep.log
+            ab-logs/
             results.json
             comparison.md
           if-no-files-found: ignore
