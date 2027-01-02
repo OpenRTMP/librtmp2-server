@@ -254,11 +254,11 @@ def cmd_ab(args: argparse.Namespace) -> int:
             for name, (value, lower) in metrics(parse_log(log.read_text(errors="replace"))).items():
                 row = values.setdefault(name, {"lower_is_better": lower, "base": [], "head": []})
                 row[side].append(value)
-    if not values:
-        print(f"error: no results in {AB_LOGS}", file=sys.stderr)
+    if not any(row["base"] and row["head"] for row in values.values()):
+        print(f"error: {AB_LOGS} has no metric measured for both versions", file=sys.stderr)
         return 1
     results = json.loads(RESULTS_FILE.read_text())
-    rounds = min(max(len(row[side]) for row in values.values()) for side in ("base", "head"))
+    rounds = max(len(row[side]) for row in values.values() for side in ("base", "head"))
     results["ab"] = {"base": args.base, "rounds": rounds, "metrics": values}
     write_file(RESULTS_FILE, json.dumps(results, indent=1) + "\n")
     print(f"ab: {len(values)} metrics against {args.base}")
@@ -419,7 +419,7 @@ def _ab_md(cur: dict) -> list[str]:
         f"##### librtmp2-server vs {ab['base']} on this machine",
         "",
         f"Both versions measured alternately in this job, {ab['rounds']} rounds each; the table shows "
-        + "medians. 🟢 better · 🔴 worse · ⚪ no reliable difference (under 5 %, or the rounds overlap too "
+        + "medians. A row names its rounds if some failed. 🟢 better · 🔴 worse · ⚪ no reliable difference (under 5 %, or the rounds overlap too "
         + "much: exact rank-sum test, p ≥ 0.05).",
         "",
         f"| Metric | {ab['base']} | Now | Change |",
@@ -432,6 +432,8 @@ def _ab_md(cur: dict) -> list[str]:
         old, new = statistics.median(base), statistics.median(head)
         noise = 0.05 if _p_value(head, base) < 0.05 else float("inf")
         cell = delta_cell(new, old, noise, sides["lower_is_better"])
+        if len(base) != ab["rounds"] or len(head) != ab["rounds"]:
+            name += f" ({len(base)} and {len(head)} rounds)"
         lines.append(f"| {name} | {_num(old)} | {_num(new)} | {cell} |")
     return lines + [""]
 

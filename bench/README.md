@@ -81,9 +81,9 @@ writes the `sweep` key into `results.json` and refuses to write an incomplete sw
 
 ## Before you compare
 
-- **Within one run, not across runs.** A GitHub-hosted runner is a shared VM. The published
-  comparison band is 5 % (same CPU, vCPUs, rustc and runner image), 10 % (toolchain or image
-  changed) and 25 % (different hardware).
+- **Within one run, not across runs.** A GitHub-hosted runner is a shared VM, and
+  the CPU model changes between runs. The comparison rules are in
+  [`docs/ci-benchmarks.md`](../docs/ci-benchmarks.md#reading-the-comparison).
 - **One run, no repetitions.** Treat single-digit differences as noise.
 - **The client shares the host.** `bench_relay` runs one thread per viewer on the same machine as
   the server under test, and all viewers share one link. Server CPU/RSS are measured in a window
